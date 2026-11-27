@@ -1,0 +1,17 @@
+{
+  "name": "@system-integration/service-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "dependencies": {
+    "@nestjs/common": "11.1.9",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "@nestjs/core": "11.1.9",
+    "@nestjs/platform-express": "11.1.9",
+    "@system-integration/contracts": "workspace:*",
+    "zod": "4.1.13"
+  }
+}

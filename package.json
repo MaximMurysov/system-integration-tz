@@ -1,0 +1,40 @@
+{
+  "name": "system-integration",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": ">=24.22.3 <25",
+    "pnpm": ">=11.9.0 <12"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "db:generate": "pnpm -r run db:generate",
+    "db:migrate": "node scripts/db-task.mjs migrate",
+    "db:seed": "pnpm run build:server && node scripts/db-task.mjs seed",
+    "lint": "eslint .",
+    "format:check": "prettier --check .",
+    "build:server": "tsc -b",
+    "typecheck": "tsc -b && pnpm --filter @system-integration/web run typecheck && tsc -p tests/tsconfig.json",
+    "build": "pnpm run build:server && pnpm --filter @system-integration/web run build",
+    "test:unit": "pnpm run build:server && jest --selectProjects unit --runInBand && pnpm --filter @system-integration/web run test:unit",
+    "test:integration": "pnpm run build:server && node scripts/test-environment.mjs integration",
+    "test:e2e": "pnpm run build && node scripts/test-environment.mjs e2e",
+    "test:all": "pnpm run db:generate && pnpm run lint && pnpm run typecheck && pnpm run build && jest --selectProjects unit --runInBand && pnpm --filter @system-integration/web run test:unit && node scripts/test-environment.mjs all",
+    "test:compose": "node scripts/compose-smoke.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
+    "@types/jest": "30.0.0",
+    "@types/node": "24.10.1",
+    "@types/supertest": "6.0.3",
+    "eslint": "10.11.0",
+    "jest": "30.5.2",
+    "prettier": "3.10.1",
+    "supertest": "7.3.2",
+    "ts-jest": "29.4.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
+  }
+}
