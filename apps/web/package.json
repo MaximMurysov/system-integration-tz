@@ -1,0 +1,32 @@
+{
+  "name": "@system-integration/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node ../../scripts/web-task.mjs dev",
+    "build": "node ../../scripts/web-task.mjs build",
+    "typecheck": "node ../../scripts/web-task.mjs typecheck",
+    "test:unit": "node ../../scripts/web-task.mjs test:unit",
+    "preview": "node ../../scripts/web-task.mjs preview"
+  },
+  "dependencies": {
+    "@system-integration/contracts": "workspace:*",
+    "@tanstack/react-query": "5.108.4",
+    "antd": "6.7.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.13",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.3.0",
+    "jsdom": "31.0.1",
+    "msw": "3.0.8",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,119 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import {
+  databaseUrl,
+  environmentForDatabase,
+  loadLocalEnv,
+  owners,
+  withoutDatabaseEnvironment,
+} from './database-env.mjs';
+import { run, runComposeProject, runNode } from './process.mjs';
+
+const suite = process.argv[2];
+if (!['integration', 'e2e', 'all'].includes(suite))
+  throw new Error('Unknown test suite');
+
+loadLocalEnv();
+const project = `system-integration-test-${randomBytes(6).toString('hex')}`;
+const compose = [
+  'compose',
+  '-f',
+  'compose.test.yaml',
+  '--project-name',
+  project,
+];
+const env = {
+  ...process.env,
+  NODE_ENV: 'test',
+  SI_DATABASE_MODE: 'test',
+  SI_TEST_COMPOSE_PROJECT: project,
+  MAIN_TEST_DB_PASSWORD: randomBytes(24).toString('hex'),
+  EMULATOR_TEST_DB_PASSWORD: randomBytes(24).toString('hex'),
+};
+
+for (const key of ['MAIN_TEST_DB_PORT', 'EMULATOR_TEST_DB_PORT']) {
+  const port = env[key];
+  if (port && (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)) {
+    throw new Error(`Invalid ${key}`);
+  }
+}
+
+async function runPlaywright(signal) {
+  const lifecycle = new AbortController();
+  const childSignal = AbortSignal.any([lifecycle.signal, signal]);
+  const apiEnv = {
+    ...environmentForDatabase('main', env),
+    HOST: '127.0.0.1',
+    PORT: env.SI_E2E_API_PORT ?? '13080',
+  };
+  const api = runNode(['apps/api/dist/main.js'], {
+    env: apiEnv,
+    signal: childSignal,
+  });
+  const tests = runNode(['node_modules/@playwright/test/cli.js', 'test'], {
+    env: withoutDatabaseEnvironment(env),
+    signal: childSignal,
+  });
+  try {
+    await Promise.race([
+      tests,
+      api.then(() => {
+        throw new Error('Playwright API exited before the tests completed');
+      }),
+    ]);
+  } finally {
+    lifecycle.abort();
+    await Promise.allSettled([api, tests]);
+  }
+}
+
+await runComposeProject(
+  async (signal) => {
+    await run(
+      'docker',
+      [...compose, 'up', '-d', '--wait', '--wait-timeout', '60'],
+      { env, signal },
+    );
+    for (const owner of owners) {
+      const service = `${owner}-test-db`;
+      const output = execFileSync(
+        'docker',
+        [...compose, 'port', service, '5432'],
+        { env, encoding: 'utf8', timeout: 10_000 },
+      );
+      const port = /^127\.0\.0\.1:(\d+)\s*$/.exec(output)?.[1];
+      if (!port) throw new Error(`No local test port found for ${service}`);
+
+      const key = owner.toUpperCase();
+      env[`SI_${key}_TEST_DB_PORT`] = port;
+      env[`${key}_DATABASE_URL`] = databaseUrl(
+        owner,
+        env[`${key}_TEST_DB_PASSWORD`],
+        '127.0.0.1',
+        port,
+        true,
+      );
+    }
+
+    await runNode(['scripts/db-task.mjs', 'prepare'], { env, signal });
+    if (suite !== 'e2e') {
+      await runNode(
+        [
+          '--experimental-vm-modules',
+          'node_modules/jest/bin/jest.js',
+          '--selectProjects',
+          'integration',
+          '--runInBand',
+          '--testTimeout',
+          '60000',
+        ],
+        { env, signal },
+      );
+    }
+    if (suite !== 'integration') {
+      await runPlaywright(signal);
+    }
+  },
+  () =>
+    run('docker', [...compose, 'down', '--volumes'], { env, detached: true }),
+);

@@ -1,0 +1,12 @@
+.agents/
+.pnpm-store/
+AGENTS.md
+PLANS.md
+docs/features/F00-foundation.md
+pnpm-lock.yaml
+**/dist/
+**/generated/
+**/coverage/
+**/playwright-report/
+**/test-results/
+**/*.tsbuildinfo

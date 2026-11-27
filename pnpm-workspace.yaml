@@ -1,0 +1,12 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  '@nestjs/core': false
+  '@parcel/watcher': false
+  '@prisma/engines': true
+  esbuild: true
+  msw: false
+  prisma: false
+  '@scarf/scarf': false
+  unrs-resolver: false

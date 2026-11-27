@@ -1,0 +1,11 @@
+services:
+  main-db:
+    ports: ['127.0.0.1:${MAIN_DB_HOST_PORT:-5432}:5432']
+    networks: [main-storage, main-dev]
+  emulator-db:
+    ports: ['127.0.0.1:${EMULATOR_DB_HOST_PORT:-5433}:5432']
+    networks: [emulator-storage, emulator-dev]
+
+networks:
+  main-dev:
+  emulator-dev:

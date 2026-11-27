@@ -1,0 +1,11 @@
+.layout {
+  min-height: 100vh;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  padding: 32px 20px;
+}
+
+.content {
+  width: min(100%, 544px);
+}

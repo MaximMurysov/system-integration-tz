@@ -1,1 +1,15 @@
 .agents/skills/
+node_modules/
+.pnpm-store/
+dist/
+generated/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.codex/
+.aws/
+*.log
+coverage/
+playwright-report/
+test-results/

@@ -1,0 +1,124 @@
+name: system-integration
+
+x-server: &server
+  build:
+    context: .
+    target: server
+  init: true
+x-http: &http
+  <<: *server
+  restart: unless-stopped
+  healthcheck: &http-health
+    test: [CMD, node, scripts/http-health.mjs, /health/ready]
+    interval: 5s
+    timeout: 4s
+    retries: 8
+  environment: &http-env
+    HOST: 0.0.0.0
+x-postgres: &postgres
+  image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+  healthcheck:
+    test:
+      [
+        CMD-SHELL,
+        'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"',
+      ]
+    interval: 2s
+    timeout: 3s
+    retries: 20
+
+services:
+  main-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: si_main
+      POSTGRES_DB: si_main
+      POSTGRES_PASSWORD: '${MAIN_DB_PASSWORD:?Set MAIN_DB_PASSWORD in .env}'
+    volumes: [main-data:/var/lib/postgresql/data]
+    networks: [main-storage]
+
+  main-init:
+    <<: *server
+    command: [node, scripts/db-task.mjs, prepare, main]
+    environment: &main-url
+      MAIN_DATABASE_URL: 'postgresql://si_main:${MAIN_DB_PASSWORD:?Set MAIN_DB_PASSWORD in .env}@main-db:5432/si_main'
+    depends_on:
+      main-db: { condition: service_healthy }
+    networks: [main-storage]
+
+  emulator-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: si_emulator
+      POSTGRES_DB: si_emulator
+      POSTGRES_PASSWORD: '${EMULATOR_DB_PASSWORD:?Set EMULATOR_DB_PASSWORD in .env}'
+    volumes: [emulator-data:/var/lib/postgresql/data]
+    networks: [emulator-storage]
+
+  emulator-init:
+    <<: *server
+    command: [node, scripts/db-task.mjs, prepare, emulator]
+    environment: &emulator-url
+      EMULATOR_DATABASE_URL: 'postgresql://si_emulator:${EMULATOR_DB_PASSWORD:?Set EMULATOR_DB_PASSWORD in .env}@emulator-db:5432/si_emulator'
+    depends_on:
+      emulator-db: { condition: service_healthy }
+    networks: [emulator-storage]
+
+  api:
+    <<: *http
+    command: [node, apps/api/dist/main.js]
+    environment:
+      <<: [*http-env, *main-url]
+      PORT: '3000'
+    healthcheck:
+      <<: *http-health
+      test: [CMD, node, scripts/http-health.mjs, /api/health/ready]
+    depends_on:
+      main-init: { condition: service_completed_successfully }
+    ports: ['127.0.0.1:${API_PORT:-3000}:3000']
+    networks: [edge, main-storage]
+
+  worker:
+    <<: *http
+    command: [node, apps/worker/dist/main.js]
+    environment:
+      <<: [*http-env, *main-url]
+      PORT: '3002'
+    depends_on:
+      main-init: { condition: service_completed_successfully }
+    ports: ['127.0.0.1:${WORKER_PORT:-3002}:3002']
+    networks: [edge, main-storage]
+
+  emulator:
+    <<: *http
+    command: [node, apps/emulator/dist/main.js]
+    environment:
+      <<: [*http-env, *emulator-url]
+      PORT: '3001'
+    depends_on:
+      emulator-init: { condition: service_completed_successfully }
+    ports: ['127.0.0.1:${EMULATOR_PORT:-3001}:3001']
+    networks: [edge, emulator-storage]
+
+  web:
+    build:
+      context: .
+      target: web
+    depends_on:
+      api: { condition: service_started }
+    ports: ['127.0.0.1:${WEB_PORT:-15173}:8080']
+    networks: [edge]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/']
+      interval: 5s
+      timeout: 3s
+      retries: 8
+
+networks:
+  edge:
+  main-storage: { internal: true }
+  emulator-storage: { internal: true }
+
+volumes:
+  main-data:
+  emulator-data:

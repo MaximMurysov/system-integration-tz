@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.node.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "noEmit": true,
+    "isolatedModules": true,
+    "types": ["node", "jest"]
+  },
+  "include": [
+    "**/*.ts",
+    "../playwright.config.ts",
+    "../packages/*/prisma.config.ts"
+  ]
+}
