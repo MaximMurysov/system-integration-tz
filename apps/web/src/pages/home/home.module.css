@@ -7,6 +7,8 @@
 }
 
 .content {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   width: min(100%, 544px);
   display: grid;
   gap: 16px;

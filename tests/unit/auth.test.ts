@@ -216,3 +216,36 @@ it.each([
     expect(isTemporaryDatabaseError(error)).toBe(temporary);
   },
 );
+
+it.each([
+  ['57014', 'canceling statement due to statement timeout', true],
+  ['57014', 'canceling statement due to user request', false],
+  ['23503', 'foreign key violation', false],
+  ['42601', 'syntax error', false],
+])(
+  'classifies only known transient causes in raw-query P2010 (%s: %s)',
+  (code, message, temporary) => {
+    const driverAdapterError = new Error('DriverAdapterError', {
+      cause: { kind: 'postgres', code, message, originalMessage: message },
+    });
+    driverAdapterError.name = 'DriverAdapterError';
+    const error = new Prisma.PrismaClientKnownRequestError('Raw query failed', {
+      code: 'P2010',
+      clientVersion: '7.2.0',
+      meta: { driverAdapterError },
+    });
+    expect(isTemporaryDatabaseError(error)).toBe(temporary);
+  },
+);
+
+it('keeps a raw-query error without a verified adapter cause classified as internal', () => {
+  const error = new Prisma.PrismaClientKnownRequestError('Raw query failed', {
+    code: 'P2010',
+    clientVersion: '7.2.0',
+    meta: {
+      code: '57014',
+      message: 'canceling statement due to statement timeout',
+    },
+  });
+  expect(isTemporaryDatabaseError(error)).toBe(false);
+});

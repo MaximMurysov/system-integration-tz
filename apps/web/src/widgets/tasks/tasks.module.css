@@ -1,0 +1,14 @@
+.workspace {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.taskLink {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  text-align: left;
+}

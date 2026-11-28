@@ -8,6 +8,7 @@ import {
 } from '@system-integration/service-runtime';
 import { AuthModule } from './auth/auth-module';
 import { readAuthConfig } from './auth/auth-config';
+import { TasksModule } from './tasks/tasks-module';
 
 @Module({})
 export class ApiModule {
@@ -19,6 +20,7 @@ export class ApiModule {
       imports: [
         HealthModule.register(() => database, 'main'),
         AuthModule.register(database, authConfig),
+        TasksModule.register(database),
       ],
       exports: [AuthModule],
     };

@@ -23,3 +23,9 @@ D01–D06 и часть D07 о долговечности относятся к 
 | Оба кабинета, смена аккаунта и диагностика                                       | Vitest и Playwright с реальными API и PostgreSQL для E2E |
 
 Проверки на реальных заданиях входят в F02, на реальных операторских API — в F06. [Техдизайн F01](features/F01-auth.md)
+
+## F02 — создание и чтение
+
+D01: один ключ владельца даёт одно задание при 20 конкурентных HTTP-запросах; разные ключи дают независимые операции; другой нормализованный payload даёт 409. D02: начальное исполнение NOT_CONFIRMED отдельно от доставки PENDING. D03/D04: operationId стабилен при повторе; новая попытка доставки ещё не реализуется. D07: Task, TASK_CREATED и Outbox атомарны, переживают рестарт; INITIATOR видит своё, OPERATOR читает всё без создания.
+
+Создание, чтение и повтор после таймаута проверяются на реальной изолированной PostgreSQL. Playwright проверяет потерю HTTP-ответа после commit и изоляцию кабинета при смене сессии или роли. Полный контроль и независимое ревью фиксируются в техдизайне F02. [Создание](../tests/integration/tasks-create.test.ts) · [Чтение](../tests/integration/tasks-read.test.ts) · [Таймаут PostgreSQL](../tests/integration/tasks-storage.test.ts) · [Web](../apps/web/src/app/tasks.test.tsx) · [Задания в Chromium](../tests/e2e/tasks.spec.ts) · [Сессии в Chromium](../tests/e2e/tasks-session.spec.ts)

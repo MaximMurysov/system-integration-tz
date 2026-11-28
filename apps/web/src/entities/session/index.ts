@@ -26,6 +26,17 @@ async function readSession(signal?: AbortSignal): Promise<AuthSession | null> {
   return response.status === 401 ? null : parseSession(response);
 }
 
+function sameSession(
+  first: AuthSession | null | undefined,
+  second: AuthSession | null,
+) {
+  return (
+    first?.user.id === second?.user.id &&
+    first?.user.role === second?.user.role &&
+    first?.csrfToken === second?.csrfToken
+  );
+}
+
 async function withSessionCookieLock(change: () => Promise<void>) {
   if (navigator.locks) {
     await navigator.locks.request('system-integration-auth-cookie', change);
@@ -45,11 +56,7 @@ export function sessionQuery(client: QueryClient, enabled: boolean) {
       const session = await readSession(signal);
       signal.throwIfAborted();
       const previous = client.getQueryData<AuthSession | null>(sessionKey);
-      if (
-        previous?.user.id !== session?.user.id ||
-        previous?.user.role !== session?.user.role ||
-        previous?.csrfToken !== session?.csrfToken
-      )
+      if (!sameSession(previous, session))
         client.removeQueries({ queryKey: privateQueryKey });
       return session;
     },
@@ -98,6 +105,15 @@ export function signOut(client: QueryClient, expected: AuthSession) {
     if (response.status !== 204) throw new AuthError(response.status);
     await replaceCachedSession(client, null);
   });
+}
+
+export function recheckSession(client: QueryClient, expected: AuthSession) {
+  const current = client.getQueryData<AuthSession | null>(sessionKey);
+  if (!sameSession(current, expected)) return;
+  client.setQueryData(sessionKey, null);
+  client.removeQueries({ queryKey: privateQueryKey });
+  // Restart any in-flight /me request: it may reflect the previous session or role.
+  void client.invalidateQueries({ queryKey: sessionKey });
 }
 
 async function replaceCachedSession(
