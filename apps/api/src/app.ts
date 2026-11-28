@@ -6,15 +6,21 @@ import {
   HealthModule,
   readServiceConfig,
 } from '@system-integration/service-runtime';
+import { AuthModule } from './auth/auth-module';
+import { readAuthConfig } from './auth/auth-config';
 
 @Module({})
-class ApiModule {
-  static register(databaseUrl: string): DynamicModule {
+export class ApiModule {
+  static register(env: NodeJS.ProcessEnv, databaseUrl: string): DynamicModule {
+    const authConfig = readAuthConfig(env);
+    const database = createDatabase(databaseUrl);
     return {
       module: ApiModule,
       imports: [
-        HealthModule.register(() => createDatabase(databaseUrl), 'main'),
+        HealthModule.register(() => database, 'main'),
+        AuthModule.register(database, authConfig),
       ],
+      exports: [AuthModule],
     };
   }
 }
@@ -22,7 +28,7 @@ class ApiModule {
 export async function createApi(env: NodeJS.ProcessEnv) {
   const config = readServiceConfig(env, 'main', 3000);
   const app = await createHttpApplication(
-    ApiModule.register(config.databaseUrl),
+    ApiModule.register(env, config.databaseUrl),
     'api',
     'api',
   );

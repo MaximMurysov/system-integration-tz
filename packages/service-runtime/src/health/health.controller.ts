@@ -1,12 +1,14 @@
 import { Controller, Get, Header, Res } from '@nestjs/common';
 import type { Liveness, Readiness } from '@system-integration/contracts';
 import { HealthService } from './health.service';
+import { Public } from '../public-route';
 
 interface StatusResponse {
   status(code: number): unknown;
 }
 
 @Controller('health')
+@Public()
 export class HealthController {
   constructor(private readonly health: HealthService) {}
 
