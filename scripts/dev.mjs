@@ -7,14 +7,14 @@ import { runNode, start } from './process.mjs';
 
 loadLocalEnv();
 const buildEnv = withoutDatabaseEnvironment();
-const service = (app, owner, port) => ({
-  env: { ...environmentForDatabase(owner), PORT: port },
+const service = (app, owner, port, config = {}) => ({
+  env: { ...environmentForDatabase(owner), PORT: port, ...config },
   args: ['--watch', `apps/${app}/dist/main.js`],
 });
 const apiPort = process.env.API_PORT ?? '3000';
 const webPort = process.env.WEB_PORT ?? '15173';
 const targets = [
-  service('api', 'main', apiPort),
+  service('api', 'main', apiPort, { WEB_PORT: webPort }),
   service('worker', 'main', process.env.WORKER_PORT ?? '3002'),
   service('emulator', 'emulator', process.env.EMULATOR_PORT ?? '3001'),
   {

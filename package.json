@@ -25,6 +25,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@nestjs/common": "11.1.9",
     "@playwright/test": "1.65.1",
     "@types/jest": "30.0.0",
     "@types/node": "24.10.1",

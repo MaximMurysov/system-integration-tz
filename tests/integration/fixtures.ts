@@ -22,6 +22,16 @@ export function testDatabaseUrl(owner: Owner): string {
   return readServiceConfig(testServiceEnv(owner), owner, 3000).databaseUrl;
 }
 
+export const testAuthOrigin = 'http://127.0.0.1:15173';
+
+export function testAuthEnv(): NodeJS.ProcessEnv {
+  return {
+    ...testServiceEnv('main'),
+    AUTH_ORIGIN: testAuthOrigin,
+    AUTH_ALLOW_INSECURE_LOCAL_HTTP: 'true',
+  };
+}
+
 export function testCompose(command: 'stop' | 'up', owner: Owner): void {
   testServiceEnv(owner);
   const project = process.env.SI_TEST_COMPOSE_PROJECT ?? '';

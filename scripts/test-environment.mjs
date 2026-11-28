@@ -27,6 +27,7 @@ const env = {
   NODE_ENV: 'test',
   SI_DATABASE_MODE: 'test',
   SI_TEST_COMPOSE_PROJECT: project,
+  AUTH_SEED_DEMO: 'true',
   MAIN_TEST_DB_PASSWORD: randomBytes(24).toString('hex'),
   EMULATOR_TEST_DB_PASSWORD: randomBytes(24).toString('hex'),
 };
@@ -45,6 +46,9 @@ async function runPlaywright(signal) {
     ...environmentForDatabase('main', env),
     HOST: '127.0.0.1',
     PORT: env.SI_E2E_API_PORT ?? '13080',
+    AUTH_ORIGIN: '',
+    WEB_PORT: env.SI_E2E_WEB_PORT ?? '15180',
+    AUTH_ALLOW_INSECURE_LOCAL_HTTP: 'true',
   };
   const api = runNode(['apps/api/dist/main.js'], {
     env: apiEnv,

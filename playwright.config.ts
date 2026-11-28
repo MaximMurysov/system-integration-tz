@@ -16,7 +16,7 @@ const webPort = port(process.env.SI_E2E_WEB_PORT ?? '15180', 'SI_E2E_WEB_PORT');
 if (webPort === apiPort)
   throw new Error('The E2E API and web ports must differ');
 const api = `http://127.0.0.1:${apiPort}`;
-const web = `http://127.0.0.1:${webPort}`;
+const web = new URL(`http://127.0.0.1:${webPort}`).origin;
 
 export default defineConfig({
   testDir: './tests/e2e',

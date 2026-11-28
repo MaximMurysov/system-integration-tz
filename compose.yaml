@@ -40,8 +40,10 @@ services:
   main-init:
     <<: *server
     command: [node, scripts/db-task.mjs, prepare, main]
-    environment: &main-url
-      MAIN_DATABASE_URL: 'postgresql://si_main:${MAIN_DB_PASSWORD:?Set MAIN_DB_PASSWORD in .env}@main-db:5432/si_main'
+    environment:
+      <<: &main-url
+        MAIN_DATABASE_URL: 'postgresql://si_main:${MAIN_DB_PASSWORD:?Set MAIN_DB_PASSWORD in .env}@main-db:5432/si_main'
+      AUTH_SEED_DEMO: '${AUTH_SEED_DEMO:-false}'
     depends_on:
       main-db: { condition: service_healthy }
     networks: [main-storage]
@@ -70,6 +72,10 @@ services:
     environment:
       <<: [*http-env, *main-url]
       PORT: '3000'
+      WEB_PORT: '${WEB_PORT:-15173}'
+      AUTH_ORIGIN: '${AUTH_ORIGIN:-}'
+      AUTH_ALLOW_INSECURE_LOCAL_HTTP: '${AUTH_ALLOW_INSECURE_LOCAL_HTTP:-false}'
+      AUTH_TRUSTED_PROXY_HOST: web
     healthcheck:
       <<: *http-health
       test: [CMD, node, scripts/http-health.mjs, /api/health/ready]
