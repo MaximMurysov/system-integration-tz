@@ -23,13 +23,15 @@ enum Role {
 }
 
 model User {
-  id           String    @id @default(uuid()) @db.Uuid
-  login        String    @unique
-  passwordHash String    @map("password_hash")
+  id           String        @id @default(uuid()) @db.Uuid
+  login        String        @unique
+  passwordHash String        @map("password_hash")
   role         Role
-  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
   sessions     Session[]
+  tasks        Task[]
+  taskHistory  TaskHistory[]
 
   @@map("users")
 }
@@ -46,4 +48,67 @@ model Session {
   @@index([userId])
   @@index([expiresAt])
   @@map("sessions")
+}
+
+enum ExecutionStatus {
+  NOT_CONFIRMED
+}
+
+enum DeliveryStatus {
+  PENDING
+}
+
+enum TaskEventType {
+  TASK_CREATED
+}
+
+enum OutboxStatus {
+  PENDING
+}
+
+model Task {
+  id              String          @id @default(uuid()) @db.Uuid
+  operationId     String          @unique @map("operation_id") @db.Uuid
+  ownerId         String          @map("owner_id") @db.Uuid
+  owner           User            @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  idempotencyKey  String          @map("idempotency_key") @db.Uuid
+  payloadHash     String          @map("payload_hash") @db.Char(64)
+  title           String          @db.VarChar(200)
+  description     String          @db.VarChar(2000)
+  executionStatus ExecutionStatus @default(NOT_CONFIRMED) @map("execution_status")
+  deliveryStatus  DeliveryStatus  @default(PENDING) @map("delivery_status")
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  history         TaskHistory[]
+  outbox          Outbox?
+
+  @@unique([ownerId, idempotencyKey])
+  @@index([ownerId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@map("tasks")
+}
+
+model TaskHistory {
+  id        String        @id @default(uuid()) @db.Uuid
+  taskId    String        @map("task_id") @db.Uuid
+  task      Task          @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  eventType TaskEventType @map("event_type")
+  authorId  String        @map("author_id") @db.Uuid
+  author    User          @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([taskId, eventType])
+  @@index([taskId, createdAt, id])
+  @@map("task_history")
+}
+
+model Outbox {
+  id        String       @id @default(uuid()) @db.Uuid
+  taskId    String       @unique @map("task_id") @db.Uuid
+  task      Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  status    OutboxStatus @default(PENDING)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([status, createdAt, id])
+  @@map("outbox")
 }

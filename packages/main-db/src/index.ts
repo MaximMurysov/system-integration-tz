@@ -42,7 +42,9 @@ export function isTemporaryDatabaseError(error: unknown): boolean {
       temporaryPrismaCodes.has(error.code) ||
       (error.code === 'P2028' &&
         error.message ===
-          'Transaction API error: Unable to start a transaction in the given time.')
+          'Transaction API error: Unable to start a transaction in the given time.') ||
+      (error.code === 'P2010' &&
+        isTemporaryPostgresAdapterError(error.meta?.driverAdapterError))
     );
   }
   if (error instanceof Prisma.PrismaClientInitializationError) {
@@ -51,12 +53,14 @@ export function isTemporaryDatabaseError(error: unknown): boolean {
     );
   }
   if (!(error instanceof Error)) return false;
-  if (error.name !== 'DriverAdapterError') {
-    return (
-      error.constructor === Error && temporaryPgMessages.has(error.message)
-    );
-  }
+  if (error.name === 'DriverAdapterError')
+    return isTemporaryPostgresAdapterError(error);
+  return error.constructor === Error && temporaryPgMessages.has(error.message);
+}
 
+function isTemporaryPostgresAdapterError(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name !== 'DriverAdapterError')
+    return false;
   // Prisma 7.2 leaves unmapped PostgreSQL errors in the adapter cause.
   const cause: unknown = error.cause;
   return (

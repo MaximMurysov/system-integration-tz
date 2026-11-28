@@ -4,6 +4,14 @@ import { afterAll, afterEach, beforeAll, vi } from 'vitest';
 import { server } from './test-server';
 
 beforeAll(() => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: false,
     media: query,

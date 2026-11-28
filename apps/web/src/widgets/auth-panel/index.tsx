@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import { Alert, Button, Card, Space, Typography } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AuthSession, LoginInput } from '@system-integration/contracts';
@@ -24,7 +25,11 @@ function loginErrorMessage(cause: unknown) {
   return 'Вход недоступен. Повторите попытку.';
 }
 
-export function AuthPanel() {
+export function AuthPanel({
+  renderPrivate,
+}: {
+  renderPrivate?: (session: AuthSession) => ReactNode;
+}) {
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,19 +75,15 @@ export function AuthPanel() {
           </Typography.Title>
         }
       >
-        <Space orientation="vertical">
+        <Space orientation="vertical" style={{ width: '100%', minWidth: 0 }}>
           <Typography.Text>
             {user.login} · {user.role}
-          </Typography.Text>
-          <Typography.Text>
-            {initiator
-              ? 'Здесь появится реестр ваших заданий.'
-              : 'Здесь появится управление обменом.'}
           </Typography.Text>
           {error && <Alert type="error" title={error} showIcon />}
           <Button onClick={() => void logout(current)} loading={busy}>
             Выйти
           </Button>
+          {renderPrivate?.(current)}
         </Space>
       </Card>
     );
