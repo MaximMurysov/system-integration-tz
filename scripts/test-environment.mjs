@@ -110,6 +110,7 @@ await runComposeProject(
           '--runInBand',
           '--testTimeout',
           '60000',
+          ...process.argv.slice(3),
         ],
         { env, signal },
       );

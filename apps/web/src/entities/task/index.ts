@@ -4,6 +4,7 @@ import {
   taskSchema,
   taskListSchema,
   taskHistorySchema,
+  deliveryAttemptsSchema,
 } from '@system-integration/contracts';
 import type {
   AuthSession,
@@ -79,6 +80,16 @@ export function taskHistoryQuery(session: AuthSession, id: string) {
     queryFn: async (context) =>
       taskHistorySchema.parse(
         await readTaskData(session, '/api/tasks/' + id + '/history', context),
+      ),
+  });
+}
+export function taskAttemptsQuery(session: AuthSession, id: string) {
+  return queryOptions({
+    queryKey: [...taskKey(session.user), 'attempts', id],
+    retry: false,
+    queryFn: async (context) =>
+      deliveryAttemptsSchema.parse(
+        await readTaskData(session, '/api/tasks/' + id + '/attempts', context),
       ),
   });
 }

@@ -22,13 +22,17 @@ export const task = {
   updatedAt: new Date().toISOString(),
 };
 
-export function show(active = session) {
+export function show(active = session, configure?: () => void) {
   server.use(
     http.get('http://status.test/api/auth/me', () => HttpResponse.json(active)),
     http.get('http://status.test/api/tasks', () =>
       HttpResponse.json({ items: [], total: 0, page: 1, pageSize: 20 }),
     ),
+    http.get('http://status.test/api/tasks/:id/attempts', () =>
+      HttpResponse.json([]),
+    ),
   );
+  configure?.();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });

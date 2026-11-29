@@ -45,6 +45,7 @@ export async function createHttpApplication(
   const app = await NestFactory.create(module, {
     abortOnError: false,
     bodyParser: false,
+    forceCloseConnections: service === 'worker',
     logger: new ConsoleLogger({
       json: true,
       context: service,
