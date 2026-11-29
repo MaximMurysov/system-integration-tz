@@ -33,7 +33,23 @@ export type AuthUser = AuthSession['user'];
 
 export const uuidSchema = z.uuid();
 export const executionStatusSchema = z.enum(['NOT_CONFIRMED']);
-export const deliveryStatusSchema = z.enum(['PENDING']);
+export const deliveryStatusSchema = z.enum([
+  'PENDING',
+  'SENDING',
+  'RETRY_WAIT',
+  'DELIVERED',
+  'FAILED',
+]);
+export const deliveryRequestSchema = z.strictObject({
+  operationId: uuidSchema,
+  attemptId: uuidSchema,
+  payload: z.strictObject({ title: z.string(), description: z.string() }),
+});
+export const deliveryAckSchema = z.strictObject({
+  operationId: uuidSchema,
+  attemptId: uuidSchema,
+  accepted: z.literal(true),
+});
 const taskText = (maximum: number) =>
   z
     .pipe(
@@ -96,5 +112,22 @@ export const taskHistorySchema = z.array(
     eventType: z.literal('TASK_CREATED'),
     authorId: uuidSchema,
     createdAt: z.iso.datetime(),
+  }),
+);
+export const deliveryAttemptsSchema = z.array(
+  z.strictObject({
+    id: uuidSchema,
+    attemptNumber: z.number(),
+    status: z.enum([
+      'IN_PROGRESS',
+      'ACKNOWLEDGED',
+      'RETRYABLE_ERROR',
+      'PERMANENT_ERROR',
+      'LEASE_EXPIRED',
+    ]),
+    startedAt: z.iso.datetime(),
+    finishedAt: z.nullable(z.iso.datetime()),
+    httpStatus: z.nullable(z.number()),
+    errorCode: z.nullable(z.string()),
   }),
 );

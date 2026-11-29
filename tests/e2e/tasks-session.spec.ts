@@ -184,7 +184,9 @@ test('isolates task reads and late errors when the database changes the role in 
   const taskPath = '/api/tasks/' + ownId;
   await page.route(
     (url) =>
-      url.pathname === taskPath || url.pathname === taskPath + '/history',
+      url.pathname === taskPath ||
+      url.pathname === taskPath + '/history' ||
+      url.pathname === taskPath + '/attempts',
     async (route) => {
       const response = await route.fetch();
       const detail = new URL(route.request().url()).pathname === taskPath;

@@ -20,7 +20,7 @@
     "test:unit": "pnpm run build:server && jest --selectProjects unit --runInBand && pnpm --filter @system-integration/web run test:unit",
     "test:integration": "pnpm run build:server && node scripts/test-environment.mjs integration",
     "test:e2e": "pnpm run build && node scripts/test-environment.mjs e2e",
-    "test:all": "pnpm run db:generate && pnpm run lint && pnpm run typecheck && pnpm run build && jest --selectProjects unit --runInBand && pnpm --filter @system-integration/web run test:unit && node scripts/test-environment.mjs all",
+    "test:all": "pnpm run db:generate && pnpm run lint && pnpm run typecheck && pnpm run build && jest --selectProjects unit --runInBand && node --test tests/fixtures/delivery-service.test.mjs tests/fixtures/acceptance-control.test.mjs && pnpm --filter @system-integration/web run test:unit && node scripts/test-environment.mjs all",
     "test:compose": "node scripts/compose-smoke.mjs"
   },
   "devDependencies": {

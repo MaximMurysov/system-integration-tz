@@ -57,4 +57,9 @@ export class TasksController {
   history(@Req() request: SessionRequest, @Param('id') id: string) {
     return this.tasks.history(currentSession(request).user, uuid(id));
   }
+  @Get(':id/attempts')
+  @RequireExpectedSession()
+  attempts(@Req() request: SessionRequest, @Param('id') id: string) {
+    return this.tasks.attempts(currentSession(request).user, uuid(id));
+  }
 }

@@ -56,6 +56,10 @@ enum ExecutionStatus {
 
 enum DeliveryStatus {
   PENDING
+  SENDING
+  RETRY_WAIT
+  DELIVERED
+  FAILED
 }
 
 enum TaskEventType {
@@ -64,6 +68,18 @@ enum TaskEventType {
 
 enum OutboxStatus {
   PENDING
+  SENDING
+  RETRY_WAIT
+  DELIVERED
+  FAILED
+}
+
+enum DeliveryAttemptStatus {
+  IN_PROGRESS
+  ACKNOWLEDGED
+  RETRYABLE_ERROR
+  PERMANENT_ERROR
+  LEASE_EXPIRED
 }
 
 model Task {
@@ -103,12 +119,37 @@ model TaskHistory {
 }
 
 model Outbox {
-  id        String       @id @default(uuid()) @db.Uuid
-  taskId    String       @unique @map("task_id") @db.Uuid
-  task      Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  status    OutboxStatus @default(PENDING)
-  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  id            String       @id @default(uuid()) @db.Uuid
+  taskId        String       @unique @map("task_id") @db.Uuid
+  task          Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  status        OutboxStatus @default(PENDING)
+  attemptCount  Int          @default(0) @map("attempt_count")
+  nextAttemptAt DateTime?    @map("next_attempt_at") @db.Timestamptz(3)
+  leaseUntil    DateTime?    @map("lease_until") @db.Timestamptz(3)
+  leaseToken    String?      @map("lease_token") @db.Uuid
+  lastErrorCode String?      @map("last_error_code")
+  deliveredAt   DateTime?    @map("delivered_at") @db.Timestamptz(3)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  attempts      DeliveryAttempt[]
 
   @@index([status, createdAt, id])
+  @@index([status, nextAttemptAt])
+  @@index([status, leaseUntil])
   @@map("outbox")
+}
+
+model DeliveryAttempt {
+  id            String                @id @default(uuid()) @db.Uuid
+  outboxId      String                @map("outbox_id") @db.Uuid
+  outbox        Outbox                @relation(fields: [outboxId], references: [id], onDelete: Restrict)
+  attemptNumber Int                   @map("attempt_number")
+  status        DeliveryAttemptStatus @default(IN_PROGRESS)
+  startedAt     DateTime              @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt    DateTime?             @map("finished_at") @db.Timestamptz(3)
+  httpStatus    Int?                  @map("http_status")
+  errorCode     String?               @map("error_code")
+
+  @@unique([outboxId, attemptNumber])
+  @@map("delivery_attempts")
 }

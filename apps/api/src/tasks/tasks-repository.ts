@@ -116,4 +116,28 @@ export class TasksRepository {
       },
     });
   }
+
+  attempts(id: string, scope: { ownerId?: string }) {
+    return this.database.task.findFirst({
+      where: { id, ...scope },
+      select: {
+        outbox: {
+          select: {
+            attempts: {
+              orderBy: { attemptNumber: 'asc' },
+              select: {
+                id: true,
+                attemptNumber: true,
+                status: true,
+                startedAt: true,
+                finishedAt: true,
+                httpStatus: true,
+                errorCode: true,
+              },
+            },
+          },
+        },
+      },
+    });
+  }
 }

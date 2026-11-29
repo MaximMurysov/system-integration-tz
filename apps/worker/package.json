@@ -9,6 +9,7 @@
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
     "@system-integration/main-db": "workspace:*",
+    "@system-integration/contracts": "workspace:*",
     "@system-integration/service-runtime": "workspace:*"
   }
 }

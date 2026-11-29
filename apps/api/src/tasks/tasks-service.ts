@@ -57,4 +57,11 @@ export class TasksService {
     if (!task) throw new NotFoundException();
     return task.history;
   }
+  async attempts(user: AuthUser, id: string) {
+    const task = await this.storage(() =>
+      this.repository.attempts(id, this.ownership.scope(user)),
+    );
+    if (!task) throw new NotFoundException();
+    return task.outbox?.attempts ?? [];
+  }
 }

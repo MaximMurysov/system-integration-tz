@@ -1,0 +1,21 @@
+name: system-integration-f03-acceptance
+
+services:
+  worker:
+    environment:
+      WORKER_DELIVERY_ENABLED: 'true'
+      WORKER_DELIVERY_URL: 'http://delivery-fixture:15174/api/operations'
+    depends_on:
+      delivery-fixture: { condition: service_started }
+  delivery-fixture:
+    image: node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+    user: node
+    command: [node, /fixture/delivery-service.mjs]
+    environment:
+      F03_FIXTURE_HOST: 0.0.0.0
+      F03_FIXTURE_PORT: '15174'
+      F03_FIXTURE_ORIGIN: 'http://127.0.0.1:15174'
+    ports: ['127.0.0.1:15174:15174']
+    volumes:
+      ['./tests/fixtures/delivery-service.mjs:/fixture/delivery-service.mjs:ro']
+    networks: [edge]
