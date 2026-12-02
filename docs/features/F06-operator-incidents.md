@@ -120,3 +120,10 @@
   1. Бюджет ручного retry: `max_attempts = attempt_count + 1` (1 контролируемая попытка на клик).
   2. Четыре состояния инцидента (`NONE | OPEN | RESOLVED | CLOSED`): `RESOLVED` выставляется автоматически при подтверждении `v2` для `DELIVERY_FAILED`, `CLOSED` — только явное закрытие оператором; `PROTOCOL_CONFLICT` автоматически не снимается.
   3. Закрытый инцидент (`CLOSED`) блокирует ручной retry (`409 INCIDENT_CLOSED`), но принимает поздние подтверждённые события Inbox и доступен для сверки F07.
+
+## 10. Итоги реализации и приёмки
+
+- **PR:** [#10](https://github.com/MaximMurysov/system-integration/pull/10), commit `3832c89392d7b07d3249154232964996dc90fac4`, merge в `main`: `19ccb34096761b1c0ae6eea428e0555c4333e8d8`.
+- **Проверки:** `db:generate`, `lint`, `typecheck`, `build`, Jest unit (`14/14`), Web Vitest (`8/8`, `31/31`), PostgreSQL integration (`38/38`, `193/193`), Playwright Chromium E2E (`17/17`), GitHub Actions CI `foundation` (`pass`, `5m11s`).
+- **Независимое ревью (`8d3b8d44-ca54-45d4-8abd-329f9c419a81`):** Round 1 `CHANGES REQUESTED` (2 P1, 4 P2, 3 P3) → Round 2 `APPROVED`.
+- **Приёмка и Jira:** подтверждена пользователем 02.12.2026; `SI-7` переведена в `Готово`.
