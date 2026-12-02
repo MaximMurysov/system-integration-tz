@@ -62,6 +62,7 @@ test('rejects reads for a stale cabinet while the other tab changes the shared s
     page.getByRole('button', { name: ownTitle, exact: true }),
   ).toBeVisible();
   expect(JSON.stringify(await privateCache(page))).toContain(ownTitle);
+  await page.getByRole('switch', { name: 'Автообновление' }).click();
   await search.fill(foreignTitle);
 
   const oldRead = gate();
@@ -174,6 +175,7 @@ test('isolates task reads and late errors when the database changes the role in 
   const oldTask = page.getByRole('button', { name: ownTitle, exact: true });
   await expect(oldTask).toBeVisible();
   expect(JSON.stringify(await privateCache(page))).toContain(ownTitle);
+  await page.getByRole('switch', { name: 'Автообновление' }).click();
   await search.fill(foreignTitle);
 
   const delayedDetail = gate();

@@ -1,14 +1,12 @@
 import { useState } from 'react';
-import { Alert, Button, Card, Form, Input, Typography } from 'antd';
+import { Alert, Button, Card, Form, Input, Space, Tag, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { incidentReasonSchema } from '@system-integration/contracts';
 import type { AuthSession } from '@system-integration/contracts';
 import {
-  attemptTriggerLabels,
   closeIncident,
   IncidentError,
   incidentActionErrorMessage,
-  incidentAuditLabels,
   incidentDetailQuery,
   incidentKey,
   incidentReasonLabels,
@@ -16,13 +14,26 @@ import {
   manualRetryIncident,
 } from '../../entities/incident';
 import {
+  buildTaskTimeline,
   deliveryLabels,
+  deliveryTagColors,
+  describeTaskGuidance,
   executionLabels,
+  executionTagColors,
+  incidentTagColors,
+  isTerminalExecution,
   taskAttemptsQuery,
+  taskHistoryQuery,
   taskKey,
 } from '../../entities/task';
 import { recheckSession } from '../../entities/session';
 import { ReconcileTaskPanel } from '../../features/reconcile-task';
+import {
+  ACTIVE_CARD_POLL_MS,
+  TERMINAL_CARD_POLL_MS,
+  usePolling,
+} from '../../shared/polling';
+import { TaskTimeline, type TimelineFailure } from '../task-timeline';
 
 export function IncidentCard({
   session,
@@ -34,12 +45,28 @@ export function IncidentCard({
   close: () => void;
 }) {
   const client = useQueryClient();
+  const { intervalFor } = usePolling();
   const [closeForm] = Form.useForm<{ reason: string }>();
   const [retryReason, setRetryReason] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const detail = useQuery(incidentDetailQuery(session, taskId));
-  const attempts = useQuery(taskAttemptsQuery(session, taskId));
+  const detail = useQuery(
+    incidentDetailQuery(session, taskId, (data) =>
+      intervalFor(
+        data && isTerminalExecution(data.incident.executionStatus)
+          ? TERMINAL_CARD_POLL_MS
+          : ACTIVE_CARD_POLL_MS,
+      ),
+    ),
+  );
+  const incident = detail.data?.incident;
+  const pollInterval = intervalFor(
+    incident && isTerminalExecution(incident.executionStatus)
+      ? TERMINAL_CARD_POLL_MS
+      : ACTIVE_CARD_POLL_MS,
+  );
+  const history = useQuery(taskHistoryQuery(session, taskId, pollInterval));
+  const attempts = useQuery(taskAttemptsQuery(session, taskId, pollInterval));
 
   async function invalidateAll() {
     await Promise.all([
@@ -53,9 +80,7 @@ export function IncidentCard({
       const trimmed = retryReason.trim();
       if (trimmed) {
         const parsed = incidentReasonSchema.safeParse(trimmed);
-        if (!parsed.success) {
-          throw new IncidentError(400);
-        }
+        if (!parsed.success) throw new IncidentError(400);
         return manualRetryIncident(session, taskId, { reason: parsed.data });
       }
       return manualRetryIncident(session, taskId, {});
@@ -109,144 +134,167 @@ export function IncidentCard({
     closeMutation.mutate(parsed.data);
   }
 
-  const incident = detail.data?.incident;
+  const guidance = incident ? describeTaskGuidance(incident) : null;
+  const timelineEntries = buildTaskTimeline({
+    history: history.data,
+    attempts: attempts.data,
+    auditLog: detail.data?.auditLog,
+    protocolErrors: detail.data?.protocolErrors,
+    reconciliations: detail.data?.reconciliations,
+  });
+
+  const timelineFailures: TimelineFailure[] = [];
+  if (history.isError) {
+    timelineFailures.push({
+      key: 'history',
+      message: 'Не удалось загрузить историю задания.',
+      retryLabel: 'Повторить историю',
+      onRetry: () => void history.refetch(),
+    });
+  }
+  if (attempts.isError) {
+    timelineFailures.push({
+      key: 'attempts',
+      message: 'Не удалось загрузить попытки доставки.',
+      retryLabel: 'Повторить',
+      onRetry: () => void attempts.refetch(),
+    });
+  }
+
   return (
     <Card
       title="Карточка инцидента"
       extra={<Button onClick={close}>Закрыть карточку</Button>}
     >
-      {detail.isPending && <p role="status">Загрузка инцидента…</p>}
-      {detail.isError && (
-        <Alert
-          type="error"
-          title="Не удалось загрузить инцидент."
-          action={
-            <Button onClick={() => void detail.refetch()}>Повторить</Button>
-          }
-        />
-      )}
-      {actionError && <Alert type="error" title={actionError} />}
-      {incident && (
-        <>
-          <Typography.Title level={4}>{incident.title}</Typography.Title>
-          <p>{incident.description}</p>
-          <p>Операция: {incident.operationId}</p>
-          <p>Исполнение: {executionLabels[incident.executionStatus]}</p>
-          <p>Доставка: {deliveryLabels[incident.deliveryStatus]}</p>
-          <p>Инцидент: {incidentStatusLabels[incident.incidentStatus]}</p>
-          {incident.incidentReasonCode && (
-            <p>
-              Причина открытия:{' '}
-              {incidentReasonLabels[incident.incidentReasonCode]}
-            </p>
-          )}
-          <p>
-            Попыток: {incident.attemptCount}
-            {incident.lastErrorCode && (
-              <> · Последняя ошибка: {incident.lastErrorCode}</>
+      <div
+        style={{
+          display: 'grid',
+          gap: 16,
+          width: '100%',
+          minWidth: 0,
+          overflowWrap: 'anywhere',
+        }}
+      >
+        {detail.isPending && <p role="status">Загрузка инцидента…</p>}
+        {detail.isError && (
+          <Alert
+            type="error"
+            title="Не удалось загрузить инцидент."
+            action={
+              <Button onClick={() => void detail.refetch()}>Повторить</Button>
+            }
+          />
+        )}
+        {actionError && <Alert type="error" title={actionError} />}
+        {incident && (
+          <>
+            <Typography.Title level={4} style={{ margin: 0 }}>
+              {incident.title}
+            </Typography.Title>
+            <p style={{ margin: 0 }}>{incident.description}</p>
+            <div>
+              <p style={{ margin: '4px 0' }}>
+                Операция: {incident.operationId}
+              </p>
+              <Space wrap size={[8, 8]} style={{ margin: '8px 0' }}>
+                <Tag color={executionTagColors[incident.executionStatus]}>
+                  Исполнение: {executionLabels[incident.executionStatus]}
+                </Tag>
+                <Tag color={deliveryTagColors[incident.deliveryStatus]}>
+                  Доставка: {deliveryLabels[incident.deliveryStatus]}
+                </Tag>
+                <Tag color={incidentTagColors[incident.incidentStatus]}>
+                  Инцидент: {incidentStatusLabels[incident.incidentStatus]}
+                </Tag>
+              </Space>
+              {incident.incidentReasonCode && (
+                <p style={{ margin: '4px 0' }}>
+                  Причина открытия:{' '}
+                  {incidentReasonLabels[incident.incidentReasonCode]}
+                </p>
+              )}
+              <p style={{ margin: '4px 0' }}>
+                Попыток: {incident.attemptCount}
+                {incident.lastErrorCode && (
+                  <> · Последняя ошибка: {incident.lastErrorCode}</>
+                )}
+              </p>
+              {incident.incidentCloseReason && (
+                <p style={{ margin: '4px 0' }}>
+                  Причина закрытия: {incident.incidentCloseReason}
+                </p>
+              )}
+            </div>
+
+            {guidance && (
+              <Alert
+                type={guidance.tone}
+                showIcon
+                title={guidance.title}
+                description={guidance.description}
+              />
             )}
-          </p>
-          {incident.incidentCloseReason && (
-            <p>Причина закрытия: {incident.incidentCloseReason}</p>
-          )}
 
-          <div>
-            <Typography.Title level={5}>Ручной retry</Typography.Title>
-            <Input
-              aria-label="Комментарий к ручному retry"
-              placeholder="Комментарий (необязательно)"
-              value={retryReason}
-              onChange={(event) => setRetryReason(event.target.value)}
-              disabled={!incident.canManualRetry || retryMutation.isPending}
-            />
-            <Button
-              type="primary"
-              disabled={!incident.canManualRetry || retryMutation.isPending}
-              loading={retryMutation.isPending}
-              onClick={() => retryMutation.mutate()}
-            >
-              Повторить доставку
-            </Button>
-          </div>
+            <div>
+              <Typography.Title level={5}>Ручной retry</Typography.Title>
+              <Space wrap style={{ width: '100%' }}>
+                <Input
+                  aria-label="Комментарий к ручному retry"
+                  placeholder="Комментарий (необязательно)"
+                  value={retryReason}
+                  onChange={(event) => setRetryReason(event.target.value)}
+                  disabled={!incident.canManualRetry || retryMutation.isPending}
+                />
+                <Button
+                  type="primary"
+                  disabled={!incident.canManualRetry || retryMutation.isPending}
+                  loading={retryMutation.isPending}
+                  onClick={() => retryMutation.mutate()}
+                >
+                  Повторить доставку
+                </Button>
+              </Space>
+            </div>
 
-          <div>
-            <Typography.Title level={5}>Закрытие инцидента</Typography.Title>
-            <p>Закрытие инцидента не подтверждает выполнение задания.</p>
-            <Form form={closeForm} layout="vertical" onFinish={submitClose}>
-              <Form.Item name="reason" label="Причина закрытия инцидента">
-                <Input.TextArea
-                  rows={2}
+            <div>
+              <Typography.Title level={5}>Закрытие инцидента</Typography.Title>
+              <p>Закрытие инцидента не подтверждает выполнение задания.</p>
+              <Form form={closeForm} layout="vertical" onFinish={submitClose}>
+                <Form.Item name="reason" label="Причина закрытия инцидента">
+                  <Input.TextArea
+                    rows={2}
+                    disabled={
+                      !incident.canCloseIncident || closeMutation.isPending
+                    }
+                  />
+                </Form.Item>
+                <Button
+                  danger
+                  htmlType="submit"
                   disabled={
                     !incident.canCloseIncident || closeMutation.isPending
                   }
-                />
-              </Form.Item>
-              <Button
-                danger
-                htmlType="submit"
-                disabled={!incident.canCloseIncident || closeMutation.isPending}
-                loading={closeMutation.isPending}
-              >
-                Закрыть инцидент
-              </Button>
-            </Form>
-          </div>
+                  loading={closeMutation.isPending}
+                >
+                  Закрыть инцидент
+                </Button>
+              </Form>
+            </div>
 
-          <ReconcileTaskPanel
-            session={session}
-            taskId={taskId}
-            initialRecords={detail.data?.reconciliations}
-          />
-        </>
-      )}
+            <ReconcileTaskPanel
+              session={session}
+              taskId={taskId}
+              initialRecords={detail.data?.reconciliations}
+            />
+          </>
+        )}
 
-      <Typography.Title level={5}>Аудит инцидента</Typography.Title>
-      <ol>
-        {detail.data?.auditLog.map((entry) => (
-          <li key={entry.id}>
-            {incidentAuditLabels[entry.action]} ·{' '}
-            {new Date(entry.createdAt).toLocaleString()}
-            {entry.actorLogin && <> · Оператор: {entry.actorLogin}</>}
-            {entry.reason && <> · Причина: {entry.reason}</>}
-          </li>
-        ))}
-      </ol>
-
-      <Typography.Title level={5}>Попытки доставки</Typography.Title>
-      {attempts.isPending && <p role="status">Загрузка попыток доставки…</p>}
-      {attempts.isError && (
-        <Alert
-          type="error"
-          title="Не удалось загрузить попытки доставки."
-          action={
-            <Button onClick={() => void attempts.refetch()}>Повторить</Button>
-          }
+        <TaskTimeline
+          entries={timelineEntries}
+          loading={history.isPending || attempts.isPending}
+          failures={timelineFailures}
         />
-      )}
-      <ol>
-        {attempts.data?.map((attempt) => (
-          <li key={attempt.id}>
-            Попытка {attempt.attemptNumber} (
-            {attemptTriggerLabels[attempt.trigger]}) · {attempt.status} ·{' '}
-            {attempt.id}
-            {attempt.httpStatus !== null && <> · HTTP {attempt.httpStatus}</>}
-            {attempt.errorCode && <> · {attempt.errorCode}</>}
-          </li>
-        ))}
-      </ol>
-
-      {detail.data && detail.data.protocolErrors.length > 0 && (
-        <>
-          <Typography.Title level={5}>Ошибки протокола</Typography.Title>
-          <ol>
-            {detail.data.protocolErrors.map((err) => (
-              <li key={err.id}>
-                {err.reasonCode} · v{err.version} · {err.eventId}
-              </li>
-            ))}
-          </ol>
-        </>
-      )}
+      </div>
     </Card>
   );
 }

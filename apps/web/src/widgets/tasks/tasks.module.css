@@ -6,9 +6,35 @@
   overflow-wrap: anywhere;
 }
 
+.filterGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.taskList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.taskItem {
+  border: 1px solid #e6ecf5;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #ffffff;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
 .taskLink {
   max-width: 100%;
   height: auto;
+  padding-inline: 0;
   white-space: normal;
   text-align: left;
+  font-weight: 600;
 }

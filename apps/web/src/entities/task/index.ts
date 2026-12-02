@@ -61,13 +61,32 @@ async function readTaskData(
   return body;
 }
 
+export {
+  attemptStatusLabels,
+  deliveryTagColors,
+  describeTaskGuidance,
+  executionTagColors,
+  incidentTagColors,
+  isTerminalExecution,
+  type DeliveryAttempt,
+  type TaskGuidance,
+} from './status';
+export {
+  buildTaskTimeline,
+  type TimelineEntry,
+  type TimelineSource,
+} from './timeline';
+
 export function taskListQuery(
   session: AuthSession,
   filters: Record<string, string>,
+  refetchInterval: number | false = false,
 ) {
   return queryOptions({
     queryKey: [...taskKey(session.user), 'list', filters],
     retry: false,
+    refetchInterval,
+    refetchIntervalInBackground: false,
     queryFn: async (context) =>
       taskListSchema.parse(
         await readTaskData(
@@ -78,30 +97,52 @@ export function taskListQuery(
       ),
   });
 }
-export function taskDetailQuery(session: AuthSession, id: string) {
-  return queryOptions({
+export function taskDetailQuery(
+  session: AuthSession,
+  id: string,
+  refetchInterval:
+    number | false | ((data: Task | undefined) => number | false) = false,
+) {
+  return queryOptions<Task>({
     queryKey: [...taskKey(session.user), 'detail', id],
     retry: false,
+    refetchInterval:
+      typeof refetchInterval === 'function'
+        ? (query) => refetchInterval(query.state.data)
+        : refetchInterval,
+    refetchIntervalInBackground: false,
     queryFn: async (context) =>
       taskSchema.parse(
         await readTaskData(session, '/api/tasks/' + id, context),
       ),
   });
 }
-export function taskHistoryQuery(session: AuthSession, id: string) {
+export function taskHistoryQuery(
+  session: AuthSession,
+  id: string,
+  refetchInterval: number | false = false,
+) {
   return queryOptions({
     queryKey: [...taskKey(session.user), 'history', id],
     retry: false,
+    refetchInterval,
+    refetchIntervalInBackground: false,
     queryFn: async (context) =>
       taskHistorySchema.parse(
         await readTaskData(session, '/api/tasks/' + id + '/history', context),
       ),
   });
 }
-export function taskAttemptsQuery(session: AuthSession, id: string) {
+export function taskAttemptsQuery(
+  session: AuthSession,
+  id: string,
+  refetchInterval: number | false = false,
+) {
   return queryOptions({
     queryKey: [...taskKey(session.user), 'attempts', id],
     retry: false,
+    refetchInterval,
+    refetchIntervalInBackground: false,
     queryFn: async (context) =>
       deliveryAttemptsSchema.parse(
         await readTaskData(session, '/api/tasks/' + id + '/attempts', context),

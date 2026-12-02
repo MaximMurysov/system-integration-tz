@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { Alert, Button, Card, Space, Typography } from 'antd';
+import { Alert, Button, Card, Space, Switch, Typography } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AuthSession, LoginInput } from '@system-integration/contracts';
 import {
   AuthError,
+  privateQueryKey,
   sessionQuery,
   signIn,
   signOut,
 } from '../../entities/session';
 import { SignInForm } from '../../features/sign-in';
+import { usePolling } from '../../shared/polling';
 
 function loginErrorMessage(cause: unknown) {
   if (cause instanceof AuthError) {
@@ -31,6 +33,8 @@ export function AuthPanel({
   renderPrivate?: (session: AuthSession) => ReactNode;
 }) {
   const client = useQueryClient();
+  const { enabled: pollingEnabled, setEnabled: setPollingEnabled } =
+    usePolling();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const session = useQuery(sessionQuery(client, !busy));
@@ -70,19 +74,45 @@ export function AuthPanel({
     return (
       <Card
         title={
-          <Typography.Title level={2}>
+          <Typography.Title level={2} style={{ margin: 0 }}>
             {initiator ? 'Кабинет инициатора' : 'Кабинет оператора'}
           </Typography.Title>
         }
       >
-        <Space orientation="vertical" style={{ width: '100%', minWidth: 0 }}>
-          <Typography.Text>
-            {user.login} · {user.role}
-          </Typography.Text>
+        <Space
+          orientation="vertical"
+          size="middle"
+          style={{ width: '100%', minWidth: 0 }}
+        >
+          <Space
+            wrap
+            style={{ width: '100%', justifyContent: 'space-between' }}
+          >
+            <Typography.Text>
+              {user.login} · {user.role}
+            </Typography.Text>
+            <Space wrap>
+              <Space size="small">
+                <Typography.Text>Автообновление</Typography.Text>
+                <Switch
+                  aria-label="Автообновление"
+                  checked={pollingEnabled}
+                  onChange={setPollingEnabled}
+                />
+              </Space>
+              <Button
+                onClick={() =>
+                  void client.invalidateQueries({ queryKey: privateQueryKey })
+                }
+              >
+                Обновить всё
+              </Button>
+              <Button onClick={() => void logout(current)} loading={busy}>
+                Выйти
+              </Button>
+            </Space>
+          </Space>
           {error && <Alert type="error" title={error} showIcon />}
-          <Button onClick={() => void logout(current)} loading={busy}>
-            Выйти
-          </Button>
           {renderPrivate?.(current)}
         </Space>
       </Card>
@@ -90,12 +120,14 @@ export function AuthPanel({
   }
 
   return (
-    <SignInForm
-      busy={busy}
-      error={
-        error ?? (session.isError ? 'Сервис авторизации недоступен.' : null)
-      }
-      onSubmit={(input) => void login(input)}
-    />
+    <div style={{ width: 'min(100%, 544px)', margin: '0 auto' }}>
+      <SignInForm
+        busy={busy}
+        error={
+          error ?? (session.isError ? 'Сервис авторизации недоступен.' : null)
+        }
+        onSubmit={(input) => void login(input)}
+      />
+    </div>
   );
 }

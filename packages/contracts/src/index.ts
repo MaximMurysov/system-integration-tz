@@ -18,6 +18,7 @@ export {
   taskSearchSchema,
   uuidSchema,
 } from './primitives';
+export * from './emulator-control';
 export * from './events';
 export * from './incidents';
 export * from './reconciliation';
@@ -160,3 +161,4 @@ export const deliveryAttemptsSchema = z.array(
     errorCode: z.nullable(z.string()),
   }),
 );
+export type DeliveryAttempt = z.infer<typeof deliveryAttemptsSchema>[number];

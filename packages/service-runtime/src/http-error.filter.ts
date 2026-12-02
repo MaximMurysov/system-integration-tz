@@ -4,17 +4,27 @@ import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
 const safeCodePattern = /^[A-Z0-9_]{2,64}$/;
+const safeGatewayCodes = new Set([
+  'EMULATOR_CONTROL_DISABLED',
+  'RECONCILIATION_DISABLED',
+  'EXTERNAL_UNAVAILABLE',
+  'EXTERNAL_BAD_RESPONSE',
+]);
 
 function readSafeCode(exception: unknown, status: number): string | undefined {
-  if (status >= 500 || !(exception instanceof HttpException)) return undefined;
+  if (!(exception instanceof HttpException)) return undefined;
   const body = exception.getResponse();
   if (
-    typeof body === 'object' &&
-    body !== null &&
-    'code' in body &&
-    typeof body.code === 'string' &&
-    safeCodePattern.test(body.code)
+    typeof body !== 'object' ||
+    body === null ||
+    !('code' in body) ||
+    typeof body.code !== 'string' ||
+    !safeCodePattern.test(body.code)
   ) {
+    return undefined;
+  }
+  if (status < 500) return body.code;
+  if ((status === 502 || status === 503) && safeGatewayCodes.has(body.code)) {
     return body.code;
   }
   return undefined;

@@ -8,6 +8,7 @@ import type {
   AuthSession,
   AuthUser,
   CloseIncidentInput,
+  IncidentDetail,
   ManualRetryInput,
 } from '@system-integration/contracts';
 import { privateQueryKey, recheckSession } from '../session';
@@ -19,6 +20,7 @@ export {
   incidentAuditLabels,
   incidentReasonLabels,
   incidentStatusLabels,
+  protocolErrorLabels,
 } from './labels';
 
 export class IncidentError extends Error {
@@ -77,10 +79,13 @@ async function readIncidentData(
 export function incidentListQuery(
   session: AuthSession,
   filters: Record<string, string>,
+  refetchInterval: number | false = false,
 ) {
   return queryOptions({
     queryKey: [...incidentKey(session.user), 'list', filters],
     retry: false,
+    refetchInterval,
+    refetchIntervalInBackground: false,
     queryFn: async (context) =>
       incidentListSchema.parse(
         await readIncidentData(
@@ -92,10 +97,22 @@ export function incidentListQuery(
   });
 }
 
-export function incidentDetailQuery(session: AuthSession, taskId: string) {
-  return queryOptions({
+export function incidentDetailQuery(
+  session: AuthSession,
+  taskId: string,
+  refetchInterval:
+    | number
+    | false
+    | ((data: IncidentDetail | undefined) => number | false) = false,
+) {
+  return queryOptions<IncidentDetail>({
     queryKey: [...incidentKey(session.user), 'detail', taskId],
     retry: false,
+    refetchInterval:
+      typeof refetchInterval === 'function'
+        ? (query) => refetchInterval(query.state.data)
+        : refetchInterval,
+    refetchIntervalInBackground: false,
     queryFn: async (context) =>
       incidentDetailSchema.parse(
         await readIncidentData(
