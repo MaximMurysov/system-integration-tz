@@ -1,4 +1,24 @@
 import * as z from 'zod/mini';
+import {
+  deliveryStatusSchema,
+  executionStatusSchema,
+  positiveQueryInteger,
+  taskSearchSchema,
+  taskText,
+  uuidSchema,
+} from './primitives';
+import {
+  deliveryAttemptTriggerSchema,
+  incidentStatusSchema,
+} from './incidents';
+
+export {
+  deliveryStatusSchema,
+  executionStatusSchema,
+  taskSearchSchema,
+  uuidSchema,
+} from './primitives';
+export * from './incidents';
 
 export const livenessSchema = z.object({ status: z.literal('ok') });
 export const readinessSchema = z.discriminatedUnion('status', [
@@ -31,19 +51,6 @@ export type LoginInput = z.infer<typeof loginSchema>;
 export type AuthSession = z.infer<typeof authSessionSchema>;
 export type AuthUser = AuthSession['user'];
 
-export const uuidSchema = z.uuid();
-export const executionStatusSchema = z.enum([
-  'NOT_CONFIRMED',
-  'SUCCEEDED',
-  'REJECTED',
-]);
-export const deliveryStatusSchema = z.enum([
-  'PENDING',
-  'SENDING',
-  'RETRY_WAIT',
-  'DELIVERED',
-  'FAILED',
-]);
 export const deliveryRequestSchema = z.strictObject({
   operationId: uuidSchema,
   attemptId: uuidSchema,
@@ -84,40 +91,18 @@ export const inboxAckSchema = z.strictObject({
   status: z.enum(['applied', 'duplicate', 'stale']),
 });
 export type InboxAck = z.infer<typeof inboxAckSchema>;
-const taskText = (maximum: number) =>
-  z
-    .pipe(
-      z.string().check(
-        z.maxLength(32_768),
-        z.refine(
-          (value) =>
-            !value.includes('\u0000') && !/[\uD800-\uDFFF]/u.test(value),
-        ),
-      ),
-      z.transform((value) =>
-        value.normalize('NFC').replace(/\r\n?/g, '\n').trim(),
-      ),
-    )
-    .check(z.minLength(1), z.maxLength(maximum));
 export const createTaskSchema = z.strictObject({
   title: taskText(200),
   description: taskText(2000),
 });
 export type CreateTaskInput = z.infer<typeof createTaskSchema>;
-const positiveQueryInteger = (maximum: number, fallback: string) =>
-  z
-    .pipe(
-      z._default(z.string().check(z.regex(/^[1-9]\d{0,6}$/)), fallback),
-      z.transform(Number),
-    )
-    .check(z.maximum(maximum));
-export const taskSearchSchema = taskText(200);
 export const taskListQuerySchema = z.strictObject({
   page: positiveQueryInteger(100_000, '1'),
   pageSize: positiveQueryInteger(100, '20'),
   search: z.optional(taskSearchSchema),
   executionStatus: z.optional(executionStatusSchema),
   deliveryStatus: z.optional(deliveryStatusSchema),
+  incidentStatus: z.optional(incidentStatusSchema),
   ownerId: z.optional(uuidSchema),
 });
 export type TaskListQuery = z.infer<typeof taskListQuerySchema>;
@@ -129,6 +114,7 @@ export const taskSchema = z.strictObject({
   description: z.string(),
   executionStatus: executionStatusSchema,
   deliveryStatus: deliveryStatusSchema,
+  incidentStatus: incidentStatusSchema,
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 });
@@ -184,6 +170,7 @@ export const deliveryAttemptsSchema = z.array(
   z.strictObject({
     id: uuidSchema,
     attemptNumber: z.number(),
+    trigger: deliveryAttemptTriggerSchema,
     status: z.enum([
       'IN_PROGRESS',
       'ACKNOWLEDGED',

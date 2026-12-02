@@ -44,6 +44,7 @@ export function setupTasks() {
     if (keys.size === 0) return;
     const where = { idempotencyKey: { in: [...keys] } };
     await db.$transaction([
+      db.incidentAuditLog.deleteMany({ where: { task: where } }),
       db.taskHistory.deleteMany({ where: { task: where } }),
       db.outbox.deleteMany({ where: { task: where } }),
       db.task.deleteMany({ where }),

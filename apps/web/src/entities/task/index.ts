@@ -10,9 +10,24 @@ import type {
   AuthSession,
   AuthUser,
   CreateTaskInput,
+  Task,
 } from '@system-integration/contracts';
 import { privateQueryKey, recheckSession } from '../session';
 import { requestApi } from '../../shared/api';
+
+export const deliveryLabels: Record<Task['deliveryStatus'], string> = {
+  PENDING: 'Ожидает доставки',
+  SENDING: 'Отправляется',
+  RETRY_WAIT: 'Ожидает повтора',
+  DELIVERED: 'Доставлено',
+  FAILED: 'Доставка остановлена',
+};
+
+export const executionLabels: Record<Task['executionStatus'], string> = {
+  NOT_CONFIRMED: 'Не подтверждено',
+  SUCCEEDED: 'Выполнено',
+  REJECTED: 'Отклонено внешней системой',
+};
 
 export class TaskError extends Error {
   constructor(readonly status: number) {

@@ -4,14 +4,14 @@ import { retryDelay } from './retry-policy';
 
 export interface WorkerRepository {
   claim(leaseMs: number): Promise<Claim | null>;
-  recoverExpired(maxAttempts: number, delayMs?: number): Promise<boolean>;
+  recoverExpired(maxAttempts?: number, delayMs?: number): Promise<boolean>;
   acknowledge(claim: Claim, httpStatus?: number): Promise<boolean>;
   fail(
     claim: Claim,
     retryable: boolean,
     errorCode: string,
     delayMs: number,
-    maxAttempts: number,
+    maxAttempts?: number,
     httpStatus?: number,
   ): Promise<boolean>;
 }
@@ -46,7 +46,7 @@ export class WorkerService {
   private async run(): Promise<void> {
     while (!this.stopping) {
       try {
-        await this.repository.recoverExpired(5);
+        await this.repository.recoverExpired();
         if (this.stopping) break;
         const claim = await this.repository.claim(30_000);
         if (claim) {
@@ -63,7 +63,7 @@ export class WorkerService {
               result.kind === 'retryable',
               result.errorCode,
               retryDelay(claim.attemptNumber),
-              5,
+              claim.maxAttempts,
               result.httpStatus,
             );
         }

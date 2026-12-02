@@ -18,6 +18,7 @@ export const task = {
   description: 'Описание',
   executionStatus: 'NOT_CONFIRMED',
   deliveryStatus: 'PENDING',
+  incidentStatus: 'NONE',
   createdAt: new Date().toISOString(),
   updatedAt: new Date().toISOString(),
 };
@@ -30,6 +31,9 @@ export function show(active = session, configure?: () => void) {
     ),
     http.get('http://status.test/api/tasks/:id/attempts', () =>
       HttpResponse.json([]),
+    ),
+    http.get('http://status.test/api/operator/incidents', () =>
+      HttpResponse.json({ items: [], total: 0, page: 1, pageSize: 20 }),
     ),
   );
   configure?.();

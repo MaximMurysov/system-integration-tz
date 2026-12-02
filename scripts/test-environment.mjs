@@ -53,6 +53,15 @@ async function runPlaywright(signal) {
     INBOX_ENABLED: 'true',
     INBOX_WEBHOOK_SECRET: inboxSecret,
   };
+  const retryOperationId = execFileSync(
+    process.execPath,
+    ['scripts/e2e-incident-fixture.mjs'],
+    {
+      env: environmentForDatabase('main', env),
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  ).trim();
   const api = runNode(['apps/api/dist/main.js'], {
     env: apiEnv,
     signal: childSignal,
@@ -61,6 +70,7 @@ async function runPlaywright(signal) {
     env: {
       ...withoutDatabaseEnvironment(env),
       SI_E2E_INBOX_SECRET: inboxSecret,
+      SI_E2E_RETRY_OPERATION_ID: retryOperationId,
     },
     signal: childSignal,
   });

@@ -29,9 +29,11 @@ model User {
   role         Role
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
-  sessions     Session[]
-  tasks        Task[]
-  taskHistory  TaskHistory[]
+  sessions        Session[]
+  tasks           Task[]
+  taskHistory     TaskHistory[]
+  closedIncidents Task[]             @relation("IncidentClosedBy")
+  incidentAudits  IncidentAuditLog[]
 
   @@map("users")
 }
@@ -104,6 +106,30 @@ enum DeliveryAttemptStatus {
   LEASE_EXPIRED
 }
 
+enum IncidentStatus {
+  NONE
+  OPEN
+  RESOLVED
+  CLOSED
+}
+
+enum IncidentReasonCode {
+  DELIVERY_FAILED
+  PROTOCOL_CONFLICT
+}
+
+enum IncidentAuditAction {
+  INCIDENT_OPENED
+  MANUAL_RETRY
+  INCIDENT_CLOSED
+  INCIDENT_RESOLVED
+}
+
+enum DeliveryAttemptTrigger {
+  AUTOMATIC
+  MANUAL
+}
+
 model Task {
   id              String          @id @default(uuid()) @db.Uuid
   operationId     String          @unique @map("operation_id") @db.Uuid
@@ -115,6 +141,14 @@ model Task {
   description     String          @db.VarChar(2000)
   executionStatus     ExecutionStatus      @default(NOT_CONFIRMED) @map("execution_status")
   deliveryStatus      DeliveryStatus       @default(PENDING) @map("delivery_status")
+  incidentStatus      IncidentStatus       @default(NONE) @map("incident_status")
+  incidentReasonCode  IncidentReasonCode?  @map("incident_reason_code")
+  incidentOpenedAt    DateTime?            @map("incident_opened_at") @db.Timestamptz(3)
+  incidentResolvedAt  DateTime?            @map("incident_resolved_at") @db.Timestamptz(3)
+  incidentClosedAt    DateTime?            @map("incident_closed_at") @db.Timestamptz(3)
+  incidentClosedById  String?              @map("incident_closed_by_id") @db.Uuid
+  incidentClosedBy    User?                @relation("IncidentClosedBy", fields: [incidentClosedById], references: [id], onDelete: Restrict)
+  incidentCloseReason String?              @map("incident_close_reason") @db.VarChar(500)
   lastEventVersion    Int                  @default(0) @map("last_event_version")
   externalExecutionId String?              @map("external_execution_id") @db.Uuid
   externalErrorCode   String?              @map("external_error_code") @db.VarChar(64)
@@ -125,10 +159,12 @@ model Task {
   outbox              Outbox?
   inboxEvents         InboxEvent[]
   protocolErrors      InboxProtocolError[]
+  incidentAudits      IncidentAuditLog[]
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([incidentStatus, incidentOpenedAt(sort: Desc), id(sort: Desc)])
   @@map("tasks")
 }
 
@@ -188,19 +224,21 @@ model InboxProtocolError {
 }
 
 model Outbox {
-  id            String       @id @default(uuid()) @db.Uuid
-  taskId        String       @unique @map("task_id") @db.Uuid
-  task          Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  status        OutboxStatus @default(PENDING)
-  attemptCount  Int          @default(0) @map("attempt_count")
-  nextAttemptAt DateTime?    @map("next_attempt_at") @db.Timestamptz(3)
-  leaseUntil    DateTime?    @map("lease_until") @db.Timestamptz(3)
-  leaseToken    String?      @map("lease_token") @db.Uuid
-  lastErrorCode String?      @map("last_error_code")
-  deliveredAt   DateTime?    @map("delivered_at") @db.Timestamptz(3)
-  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
-  attempts      DeliveryAttempt[]
+  id                 String                 @id @default(uuid()) @db.Uuid
+  taskId             String                 @unique @map("task_id") @db.Uuid
+  task               Task                   @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  status             OutboxStatus           @default(PENDING)
+  attemptCount       Int                    @default(0) @map("attempt_count")
+  maxAttempts        Int                    @default(5) @map("max_attempts")
+  nextAttemptTrigger DeliveryAttemptTrigger @default(AUTOMATIC) @map("next_attempt_trigger")
+  nextAttemptAt      DateTime?              @map("next_attempt_at") @db.Timestamptz(3)
+  leaseUntil         DateTime?              @map("lease_until") @db.Timestamptz(3)
+  leaseToken         String?                @map("lease_token") @db.Uuid
+  lastErrorCode      String?                @map("last_error_code")
+  deliveredAt        DateTime?              @map("delivered_at") @db.Timestamptz(3)
+  createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  attempts           DeliveryAttempt[]
 
   @@index([status, createdAt, id])
   @@index([status, nextAttemptAt])
@@ -209,16 +247,36 @@ model Outbox {
 }
 
 model DeliveryAttempt {
-  id            String                @id @default(uuid()) @db.Uuid
-  outboxId      String                @map("outbox_id") @db.Uuid
-  outbox        Outbox                @relation(fields: [outboxId], references: [id], onDelete: Restrict)
-  attemptNumber Int                   @map("attempt_number")
-  status        DeliveryAttemptStatus @default(IN_PROGRESS)
-  startedAt     DateTime              @default(now()) @map("started_at") @db.Timestamptz(3)
-  finishedAt    DateTime?             @map("finished_at") @db.Timestamptz(3)
-  httpStatus    Int?                  @map("http_status")
-  errorCode     String?               @map("error_code")
+  id            String                 @id @default(uuid()) @db.Uuid
+  outboxId      String                 @map("outbox_id") @db.Uuid
+  outbox        Outbox                 @relation(fields: [outboxId], references: [id], onDelete: Restrict)
+  attemptNumber Int                    @map("attempt_number")
+  trigger       DeliveryAttemptTrigger @default(AUTOMATIC)
+  status        DeliveryAttemptStatus  @default(IN_PROGRESS)
+  startedAt     DateTime               @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt    DateTime?              @map("finished_at") @db.Timestamptz(3)
+  httpStatus    Int?                   @map("http_status")
+  errorCode     String?                @map("error_code")
 
   @@unique([outboxId, attemptNumber])
   @@map("delivery_attempts")
+}
+
+model IncidentAuditLog {
+  id                      String              @id @default(uuid()) @db.Uuid
+  taskId                  String              @map("task_id") @db.Uuid
+  task                    Task                @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  action                  IncidentAuditAction
+  actorId                 String?             @map("actor_id") @db.Uuid
+  actor                   User?               @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  reason                  String?             @db.VarChar(500)
+  deliveryStatusBefore    DeliveryStatus      @map("delivery_status_before")
+  deliveryStatusAfter     DeliveryStatus      @map("delivery_status_after")
+  executionStatusSnapshot ExecutionStatus     @map("execution_status_snapshot")
+  incidentStatusBefore    IncidentStatus      @map("incident_status_before")
+  incidentStatusAfter     IncidentStatus      @map("incident_status_after")
+  createdAt               DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([taskId, createdAt, id])
+  @@map("incident_audit_logs")
 }

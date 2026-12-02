@@ -43,8 +43,15 @@ export class InboxRepository {
     return this.database.$transaction(
       async (tx) => {
         const tasks = await tx.$queryRaw<
-          { id: string; last_event_version: number }[]
-        >`SELECT id, last_event_version FROM tasks WHERE operation_id = ${event.operationId}::uuid FOR UPDATE`;
+          {
+            id: string;
+            last_event_version: number;
+            delivery_status: string;
+            incident_status: string;
+            incident_reason_code: string | null;
+          }[]
+        >`SELECT id, last_event_version, delivery_status, incident_status, incident_reason_code
+          FROM tasks WHERE operation_id = ${event.operationId}::uuid FOR UPDATE`;
         const task = tasks[0];
         if (!task) {
           return { kind: 'unknown_operation' as const, payloadHash };
@@ -99,6 +106,10 @@ export class InboxRepository {
           return { kind: 'stale' as const };
         }
 
+        const shouldResolveIncident =
+          task.incident_status === 'OPEN' &&
+          task.incident_reason_code === 'DELIVERY_FAILED';
+
         if (event.status === 'ACCEPTED') {
           const updated = await tx.$executeRaw`
             UPDATE tasks
@@ -122,6 +133,8 @@ export class InboxRepository {
                 external_execution_id = ${event.result.executionId}::uuid,
                 external_error_code = NULL,
                 confirmed_at = clock_timestamp(),
+                incident_status = CASE WHEN ${shouldResolveIncident} THEN 'RESOLVED'::"IncidentStatus" ELSE incident_status END,
+                incident_resolved_at = CASE WHEN ${shouldResolveIncident} THEN clock_timestamp() ELSE incident_resolved_at END,
                 updated_at = clock_timestamp()
             WHERE id = ${task.id}::uuid AND last_event_version < 2`;
           if (updated !== 1) throw new Error('Task version invariant failed');
@@ -143,6 +156,8 @@ export class InboxRepository {
                 external_execution_id = NULL,
                 external_error_code = ${event.result.code},
                 confirmed_at = clock_timestamp(),
+                incident_status = CASE WHEN ${shouldResolveIncident} THEN 'RESOLVED'::"IncidentStatus" ELSE incident_status END,
+                incident_resolved_at = CASE WHEN ${shouldResolveIncident} THEN clock_timestamp() ELSE incident_resolved_at END,
                 updated_at = clock_timestamp()
             WHERE id = ${task.id}::uuid AND last_event_version < 2`;
           if (updated !== 1) throw new Error('Task version invariant failed');
@@ -156,6 +171,26 @@ export class InboxRepository {
               occurredAt,
             },
           });
+        }
+
+        if (shouldResolveIncident && event.status !== 'ACCEPTED') {
+          await tx.$executeRaw`INSERT INTO incident_audit_logs (
+              id, task_id, action, actor_id, reason,
+              delivery_status_before, delivery_status_after,
+              execution_status_snapshot, incident_status_before, incident_status_after, created_at
+            ) VALUES (
+              ${randomUUID()}::uuid,
+              ${task.id}::uuid,
+              'INCIDENT_RESOLVED'::"IncidentAuditAction",
+              NULL,
+              ${event.status},
+              ${task.delivery_status}::"DeliveryStatus",
+              ${task.delivery_status}::"DeliveryStatus",
+              ${event.status}::"ExecutionStatus",
+              'OPEN'::"IncidentStatus",
+              'RESOLVED'::"IncidentStatus",
+              clock_timestamp()
+            )`;
         }
 
         return { kind: 'applied' as const };
@@ -172,16 +207,88 @@ export class InboxRepository {
     reasonCode: ConflictReason;
     payloadHash: string;
   }) {
-    await this.database.inboxProtocolError.create({
-      data: {
-        id: randomUUID(),
-        taskId: entry.taskId,
-        eventId: entry.eventId.toLowerCase(),
-        operationId: entry.operationId.toLowerCase(),
-        version: entry.version,
-        reasonCode: entry.reasonCode,
-        payloadHash: entry.payloadHash,
+    if (!entry.taskId) {
+      await this.database.inboxProtocolError.create({
+        data: {
+          id: randomUUID(),
+          taskId: null,
+          eventId: entry.eventId.toLowerCase(),
+          operationId: entry.operationId.toLowerCase(),
+          version: entry.version,
+          reasonCode: entry.reasonCode,
+          payloadHash: entry.payloadHash,
+        },
+      });
+      return;
+    }
+
+    const taskId = entry.taskId;
+    await this.database.$transaction(
+      async (tx) => {
+        const tasks = await tx.$queryRaw<
+          {
+            id: string;
+            delivery_status: string;
+            execution_status: string;
+            incident_status: string;
+            incident_reason_code: string | null;
+          }[]
+        >`SELECT id, delivery_status, execution_status, incident_status, incident_reason_code
+          FROM tasks WHERE id = ${taskId}::uuid FOR UPDATE`;
+
+        await tx.inboxProtocolError.create({
+          data: {
+            id: randomUUID(),
+            taskId,
+            eventId: entry.eventId.toLowerCase(),
+            operationId: entry.operationId.toLowerCase(),
+            version: entry.version,
+            reasonCode: entry.reasonCode,
+            payloadHash: entry.payloadHash,
+          },
+        });
+
+        const task = tasks[0];
+        if (!task) return;
+
+        await tx.$executeRaw`UPDATE tasks
+          SET incident_status = 'OPEN'::"IncidentStatus",
+              incident_reason_code = 'PROTOCOL_CONFLICT'::"IncidentReasonCode",
+              incident_opened_at = CASE
+                WHEN incident_status = 'OPEN' THEN incident_opened_at
+                ELSE clock_timestamp()
+              END,
+              incident_resolved_at = NULL,
+              incident_closed_at = NULL,
+              incident_closed_by_id = NULL,
+              incident_close_reason = NULL,
+              updated_at = clock_timestamp()
+          WHERE id = ${taskId}::uuid`;
+
+        if (
+          task.incident_status !== 'OPEN' ||
+          task.incident_reason_code !== 'PROTOCOL_CONFLICT'
+        ) {
+          await tx.$executeRaw`INSERT INTO incident_audit_logs (
+              id, task_id, action, actor_id, reason,
+              delivery_status_before, delivery_status_after,
+              execution_status_snapshot, incident_status_before, incident_status_after, created_at
+            ) VALUES (
+              ${randomUUID()}::uuid,
+              ${taskId}::uuid,
+              'INCIDENT_OPENED'::"IncidentAuditAction",
+              NULL,
+              ${entry.reasonCode},
+              ${task.delivery_status}::"DeliveryStatus",
+              ${task.delivery_status}::"DeliveryStatus",
+              ${task.execution_status}::"ExecutionStatus",
+              ${task.incident_status}::"IncidentStatus",
+              'OPEN'::"IncidentStatus",
+              clock_timestamp()
+            )`;
+        }
       },
-    });
+      { isolationLevel: 'ReadCommitted' },
+    );
   }
 }

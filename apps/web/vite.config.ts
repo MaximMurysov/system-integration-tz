@@ -18,5 +18,6 @@ export default defineConfig({
     environment: 'jsdom',
     environmentOptions: { jsdom: { url: 'http://status.test/' } },
     setupFiles: ['src/app/test-setup.ts'],
+    maxWorkers: 2,
   },
 });
