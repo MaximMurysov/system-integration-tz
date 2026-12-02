@@ -2,28 +2,21 @@ import { Alert, Button, Card, Typography } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import type {
   AuthSession,
-  Task,
   TaskHistoryEvent,
 } from '@system-integration/contracts';
 import {
+  deliveryLabels,
+  executionLabels,
   taskAttemptsQuery,
   taskDetailQuery,
   taskHistoryQuery,
 } from '../../entities/task';
+import {
+  attemptTriggerLabels,
+  incidentStatusLabels,
+} from '../../entities/incident';
 
-export const deliveryLabels: Record<Task['deliveryStatus'], string> = {
-  PENDING: 'Ожидает доставки',
-  SENDING: 'Отправляется',
-  RETRY_WAIT: 'Ожидает повтора',
-  DELIVERED: 'Доставлено',
-  FAILED: 'Доставка остановлена',
-};
-
-export const executionLabels: Record<Task['executionStatus'], string> = {
-  NOT_CONFIRMED: 'Не подтверждено',
-  SUCCEEDED: 'Выполнено',
-  REJECTED: 'Отклонено внешней системой',
-};
+export { deliveryLabels, executionLabels };
 
 function renderHistoryEntry(event: TaskHistoryEvent) {
   if (event.eventType === 'TASK_CREATED') {
@@ -95,6 +88,7 @@ export function TaskCard({
           <p>Владелец: {detail.data.ownerId}</p>
           <p>Доставка: {deliveryLabels[detail.data.deliveryStatus]}</p>
           <p>Исполнение: {executionLabels[detail.data.executionStatus]}</p>
+          <p>Инцидент: {incidentStatusLabels[detail.data.incidentStatus]}</p>
         </>
       )}
       <Button
@@ -140,7 +134,9 @@ export function TaskCard({
       <ol>
         {attempts.data?.map((attempt) => (
           <li key={attempt.id}>
-            Попытка {attempt.attemptNumber} · {attempt.status} · {attempt.id}
+            Попытка {attempt.attemptNumber} (
+            {attemptTriggerLabels[attempt.trigger]}) · {attempt.status} ·{' '}
+            {attempt.id}
             {attempt.httpStatus !== null && <> · HTTP {attempt.httpStatus}</>}
           </li>
         ))}

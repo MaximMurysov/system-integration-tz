@@ -41,6 +41,7 @@ it('shows safe delivery attempts in the task card', async () => {
           {
             id: crypto.randomUUID(),
             attemptNumber: 1,
+            trigger: 'AUTOMATIC',
             status: 'LEASE_EXPIRED',
             startedAt: new Date().toISOString(),
             finishedAt: new Date().toISOString(),
@@ -80,6 +81,7 @@ it('refreshes an open card and its delivery attempts', async () => {
                 {
                   id: crypto.randomUUID(),
                   attemptNumber: 1,
+                  trigger: 'AUTOMATIC',
                   status: 'ACKNOWLEDGED',
                   startedAt: new Date().toISOString(),
                   finishedAt: new Date().toISOString(),

@@ -10,6 +10,7 @@ import { AuthModule } from './auth/auth-module';
 import { readAuthConfig } from './auth/auth-config';
 import { InboxModule } from './inbox/inbox-module';
 import { readInboxConfig } from './inbox/inbox-config';
+import { OperatorModule } from './operator/operator-module';
 import { TasksModule } from './tasks/tasks-module';
 
 @Module({})
@@ -25,6 +26,7 @@ export class ApiModule {
         AuthModule.register(database, authConfig),
         TasksModule.register(database),
         InboxModule.register(database, inboxConfig),
+        OperatorModule.register(database),
       ],
       exports: [AuthModule],
     };

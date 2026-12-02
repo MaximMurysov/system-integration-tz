@@ -13,6 +13,7 @@ const publicFields = {
   description: true,
   executionStatus: true,
   deliveryStatus: true,
+  incidentStatus: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -74,6 +75,7 @@ export class TasksRepository {
         : {}),
       executionStatus: query.executionStatus,
       deliveryStatus: query.deliveryStatus,
+      incidentStatus: query.incidentStatus,
     };
     return this.database.$transaction(
       async (tx) => ({
@@ -133,6 +135,7 @@ export class TasksRepository {
               select: {
                 id: true,
                 attemptNumber: true,
+                trigger: true,
                 status: true,
                 startedAt: true,
                 finishedAt: true,

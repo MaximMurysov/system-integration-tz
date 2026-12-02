@@ -3,6 +3,23 @@ import { Catch, HttpException, Logger } from '@nestjs/common';
 import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
+const safeCodePattern = /^[A-Z0-9_]{2,64}$/;
+
+function readSafeCode(exception: unknown, status: number): string | undefined {
+  if (status >= 500 || !(exception instanceof HttpException)) return undefined;
+  const body = exception.getResponse();
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    'code' in body &&
+    typeof body.code === 'string' &&
+    safeCodePattern.test(body.code)
+  ) {
+    return body.code;
+  }
+  return undefined;
+}
+
 @Catch()
 export class HttpErrorFilter implements ExceptionFilter {
   private readonly logger = new Logger(HttpErrorFilter.name);
@@ -21,9 +38,12 @@ export class HttpErrorFilter implements ExceptionFilter {
       return;
     }
 
+    const code = readSafeCode(exception, status);
     adapter.reply(
       response,
-      { status, title: STATUS_CODES[status] ?? 'Error' },
+      code
+        ? { status, title: STATUS_CODES[status] ?? 'Error', code }
+        : { status, title: STATUS_CODES[status] ?? 'Error' },
       status,
     );
   }

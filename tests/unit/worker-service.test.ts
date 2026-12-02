@@ -11,6 +11,7 @@ it('waits for an active delivery and takes no further work during shutdown', asy
     attemptId: 'attempt',
     leaseToken: 'lease',
     attemptNumber: 1,
+    maxAttempts: 5,
     operationId: 'operation',
     title: 'T',
     description: 'D',
@@ -77,4 +78,54 @@ it('continues polling after a database error', async () => {
   } finally {
     log.mockRestore();
   }
+});
+
+it('passes claim.maxAttempts to repository.fail on failed manual attempt', async () => {
+  let failed!: () => void;
+  const failedPromise = new Promise<void>((resolve) => {
+    failed = resolve;
+  });
+  const claim = {
+    outboxId: 'outbox-manual',
+    attemptId: 'attempt-6',
+    leaseToken: 'lease-6',
+    attemptNumber: 6,
+    maxAttempts: 6,
+    operationId: 'operation-manual',
+    title: 'Manual',
+    description: 'Retry',
+  };
+  const repository = {
+    claim: jest.fn().mockResolvedValueOnce(claim).mockResolvedValue(null),
+    recoverExpired: jest.fn().mockResolvedValue(false),
+    acknowledge: jest.fn().mockResolvedValue(true),
+    fail: jest.fn().mockImplementation(async () => {
+      failed();
+      return true;
+    }),
+  };
+  const client = {
+    send: jest.fn().mockResolvedValue({
+      kind: 'retryable' as const,
+      errorCode: 'HTTP_503',
+      httpStatus: 503,
+    }),
+  };
+  const service = new WorkerService(repository, client, 10);
+  service.onModuleInit();
+  await Promise.race([
+    failedPromise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('No fail recorded')), 1000),
+    ),
+  ]);
+  await service.onApplicationShutdown();
+  expect(repository.fail).toHaveBeenCalledWith(
+    claim,
+    true,
+    'HTTP_503',
+    expect.any(Number),
+    6,
+    503,
+  );
 });
