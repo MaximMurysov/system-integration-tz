@@ -1,0 +1,31 @@
+name: system-integration-f04-acceptance
+
+services:
+  worker:
+    environment:
+      WORKER_DELIVERY_ENABLED: 'true'
+      WORKER_DELIVERY_URL: 'http://emulator:3001/api/operations'
+    depends_on:
+      emulator: { condition: service_healthy }
+  emulator:
+    environment:
+      EMULATOR_DEMO_ENABLED: 'true'
+      EMULATOR_ADMIN_SECRET: '${EMULATOR_ADMIN_SECRET:?Set a separate demo management secret}'
+      EMULATOR_ADMIN_ORIGIN: 'http://127.0.0.1:${EMULATOR_PORT:-3001}'
+      EMULATOR_ADMIN_TRUSTED_IP: '${EMULATOR_ADMIN_TRUSTED_IP:?Set the local Docker gateway address}'
+      EMULATOR_EVENT_URL: 'http://event-receiver:15176/events'
+    depends_on:
+      event-receiver: { condition: service_started }
+  event-receiver:
+    image: node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+    user: node
+    command: [node, /fixture/emulator-event-receiver.mjs]
+    environment:
+      F04_RECEIVER_HOST: 0.0.0.0
+      F04_RECEIVER_PORT: '15176'
+    ports: ['127.0.0.1:15176:15176']
+    volumes:
+      [
+        './tests/fixtures/emulator-event-receiver.mjs:/fixture/emulator-event-receiver.mjs:ro',
+      ]
+    networks: [edge]

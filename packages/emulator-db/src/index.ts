@@ -1,5 +1,74 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from './generated/client';
+import { Prisma, PrismaClient } from './generated/client';
+
+export type EmulatorDatabase = ReturnType<typeof createDatabase>;
+
+const temporaryPrismaCodes = new Set([
+  'P1001',
+  'P1002',
+  'P1008',
+  'P1017',
+  'P2024',
+  'P2034',
+  'P2037',
+]);
+const temporaryPostgresCodes = new Set([
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '08007',
+  '40001',
+  '40P01',
+  '53300',
+  '57P01',
+  '57P02',
+  '57P03',
+]);
+const temporaryMessages = new Set([
+  'Connection terminated',
+  'Connection terminated unexpectedly',
+  'Connection terminated due to connection timeout',
+  'Query read timeout',
+  'timeout exceeded when trying to connect',
+]);
+function temporaryAdapterError(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name !== 'DriverAdapterError')
+    return false;
+  const cause: unknown = error.cause;
+  return (
+    typeof cause === 'object' &&
+    cause !== null &&
+    'kind' in cause &&
+    cause.kind === 'postgres' &&
+    'code' in cause &&
+    typeof cause.code === 'string' &&
+    (temporaryPostgresCodes.has(cause.code) ||
+      (cause.code === '57014' &&
+        'message' in cause &&
+        cause.message === 'canceling statement due to statement timeout'))
+  );
+}
+export function isTemporaryDatabaseError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError)
+    return (
+      temporaryPrismaCodes.has(error.code) ||
+      (error.code === 'P2028' &&
+        error.message ===
+          'Transaction API error: Unable to start a transaction in the given time.') ||
+      (error.code === 'P2010' &&
+        temporaryAdapterError(error.meta?.driverAdapterError))
+    );
+  if (error instanceof Prisma.PrismaClientInitializationError)
+    return (
+      error.errorCode !== undefined && temporaryPrismaCodes.has(error.errorCode)
+    );
+  if (!(error instanceof Error)) return false;
+  return error.name === 'DriverAdapterError'
+    ? temporaryAdapterError(error)
+    : error.constructor === Error && temporaryMessages.has(error.message);
+}
 
 export function createDatabase(connectionString: string) {
   const adapter = new PrismaPg(
