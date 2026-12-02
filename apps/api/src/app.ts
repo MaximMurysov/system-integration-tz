@@ -11,6 +11,8 @@ import { readAuthConfig } from './auth/auth-config';
 import { InboxModule } from './inbox/inbox-module';
 import { readInboxConfig } from './inbox/inbox-config';
 import { OperatorModule } from './operator/operator-module';
+import { ReconciliationModule } from './reconciliation/reconciliation-module';
+import { readReconciliationConfig } from './reconciliation/reconciliation-config';
 import { TasksModule } from './tasks/tasks-module';
 
 @Module({})
@@ -18,6 +20,7 @@ export class ApiModule {
   static register(env: NodeJS.ProcessEnv, databaseUrl: string): DynamicModule {
     const authConfig = readAuthConfig(env);
     const inboxConfig = readInboxConfig(env);
+    const reconciliationConfig = readReconciliationConfig(env);
     const database = createDatabase(databaseUrl);
     return {
       module: ApiModule,
@@ -27,6 +30,7 @@ export class ApiModule {
         TasksModule.register(database),
         InboxModule.register(database, inboxConfig),
         OperatorModule.register(database),
+        ReconciliationModule.register(database, reconciliationConfig),
       ],
       exports: [AuthModule],
     };

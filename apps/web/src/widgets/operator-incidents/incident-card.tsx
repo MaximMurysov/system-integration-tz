@@ -22,6 +22,7 @@ import {
   taskKey,
 } from '../../entities/task';
 import { recheckSession } from '../../entities/session';
+import { ReconcileTaskPanel } from '../../features/reconcile-task';
 
 export function IncidentCard({
   session,
@@ -190,6 +191,12 @@ export function IncidentCard({
               </Button>
             </Form>
           </div>
+
+          <ReconcileTaskPanel
+            session={session}
+            taskId={taskId}
+            initialRecords={detail.data?.reconciliations}
+          />
         </>
       )}
 

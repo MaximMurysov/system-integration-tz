@@ -18,7 +18,9 @@ export {
   taskSearchSchema,
   uuidSchema,
 } from './primitives';
+export * from './events';
 export * from './incidents';
+export * from './reconciliation';
 
 export const livenessSchema = z.object({ status: z.literal('ok') });
 export const readinessSchema = z.discriminatedUnion('status', [
@@ -61,32 +63,6 @@ export const deliveryAckSchema = z.strictObject({
   attemptId: uuidSchema,
   accepted: z.literal(true),
 });
-export const externalEventSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    eventId: uuidSchema,
-    operationId: uuidSchema,
-    version: z.literal(1),
-    status: z.literal('ACCEPTED'),
-    occurredAt: z.iso.datetime(),
-  }),
-  z.strictObject({
-    eventId: uuidSchema,
-    operationId: uuidSchema,
-    version: z.literal(2),
-    status: z.literal('SUCCEEDED'),
-    occurredAt: z.iso.datetime(),
-    result: z.strictObject({ executionId: uuidSchema }),
-  }),
-  z.strictObject({
-    eventId: uuidSchema,
-    operationId: uuidSchema,
-    version: z.literal(2),
-    status: z.literal('REJECTED'),
-    occurredAt: z.iso.datetime(),
-    result: z.strictObject({ code: z.literal('REJECTED_BY_SCENARIO') }),
-  }),
-]);
-export type ExternalEvent = z.infer<typeof externalEventSchema>;
 export const inboxAckSchema = z.strictObject({
   status: z.enum(['applied', 'duplicate', 'stale']),
 });

@@ -3,6 +3,7 @@ import type {
   IncidentDetail,
   IncidentProtocolError,
   IncidentSummary,
+  ReconciliationRecord,
 } from '@system-integration/contracts';
 
 export const activeDeliveryStatuses = new Set([
@@ -35,6 +36,64 @@ export const summarySelect = {
     },
   },
 } as const;
+
+export const detailSelect = {
+  ...summarySelect,
+  description: true,
+  externalExecutionId: true,
+  externalErrorCode: true,
+  incidentAudits: {
+    orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
+    select: {
+      id: true,
+      action: true,
+      actorId: true,
+      actor: { select: { login: true } },
+      reason: true,
+      deliveryStatusBefore: true,
+      deliveryStatusAfter: true,
+      executionStatusSnapshot: true,
+      incidentStatusBefore: true,
+      incidentStatusAfter: true,
+      createdAt: true,
+    },
+  },
+  protocolErrors: {
+    orderBy: [{ receivedAt: 'desc' as const }, { id: 'desc' as const }],
+    take: 50,
+    select: {
+      id: true,
+      eventId: true,
+      version: true,
+      reasonCode: true,
+      receivedAt: true,
+    },
+  },
+  reconciliationRuns: {
+    orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
+    take: 50,
+    select: {
+      id: true,
+      taskId: true,
+      operationId: true,
+      actorId: true,
+      actor: { select: { login: true } },
+      externalState: true,
+      outcome: true,
+      discrepancyCode: true,
+      executionStatusBefore: true,
+      executionStatusAfter: true,
+      deliveryStatusBefore: true,
+      deliveryStatusAfter: true,
+      incidentStatusBefore: true,
+      incidentStatusAfter: true,
+      externalExecutionId: true,
+      externalErrorCode: true,
+      reason: true,
+      createdAt: true,
+    },
+  },
+};
 
 export type SummaryRow = {
   id: string;
@@ -79,6 +138,26 @@ export type DetailRow = SummaryRow & {
     version: number;
     reasonCode: IncidentProtocolError['reasonCode'];
     receivedAt: Date;
+  }[];
+  reconciliationRuns: {
+    id: string;
+    taskId: string;
+    operationId: string;
+    actorId: string;
+    actor: { login: string };
+    externalState: ReconciliationRecord['externalState'];
+    outcome: ReconciliationRecord['outcome'];
+    discrepancyCode: ReconciliationRecord['discrepancyCode'];
+    executionStatusBefore: ReconciliationRecord['executionStatusBefore'];
+    executionStatusAfter: ReconciliationRecord['executionStatusAfter'];
+    deliveryStatusBefore: ReconciliationRecord['deliveryStatusBefore'];
+    deliveryStatusAfter: ReconciliationRecord['deliveryStatusAfter'];
+    incidentStatusBefore: ReconciliationRecord['incidentStatusBefore'];
+    incidentStatusAfter: ReconciliationRecord['incidentStatusAfter'];
+    externalExecutionId: string | null;
+    externalErrorCode: string | null;
+    reason: string | null;
+    createdAt: Date;
   }[];
 };
 
@@ -140,6 +219,26 @@ export function mapDetail(row: DetailRow): IncidentDetail {
       version: entry.version,
       reasonCode: entry.reasonCode,
       receivedAt: entry.receivedAt.toISOString(),
+    })),
+    reconciliations: row.reconciliationRuns.map((entry) => ({
+      id: entry.id,
+      taskId: entry.taskId,
+      operationId: entry.operationId,
+      actorId: entry.actorId,
+      actorLogin: entry.actor.login,
+      externalState: entry.externalState,
+      outcome: entry.outcome,
+      discrepancyCode: entry.discrepancyCode,
+      executionStatusBefore: entry.executionStatusBefore,
+      executionStatusAfter: entry.executionStatusAfter,
+      deliveryStatusBefore: entry.deliveryStatusBefore,
+      deliveryStatusAfter: entry.deliveryStatusAfter,
+      incidentStatusBefore: entry.incidentStatusBefore,
+      incidentStatusAfter: entry.incidentStatusAfter,
+      externalExecutionId: entry.externalExecutionId,
+      externalErrorCode: entry.externalErrorCode,
+      reason: entry.reason,
+      createdAt: entry.createdAt.toISOString(),
     })),
   };
 }

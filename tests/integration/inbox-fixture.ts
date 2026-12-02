@@ -73,6 +73,7 @@ export function setupInbox() {
     if (keys.size === 0) return;
     const where = { idempotencyKey: { in: [...keys] } };
     await db.$transaction([
+      db.reconciliationRun.deleteMany({ where: { task: where } }),
       db.incidentAuditLog.deleteMany({ where: { task: where } }),
       db.inboxProtocolError.deleteMany({ where: { task: where } }),
       db.taskHistory.deleteMany({ where: { task: where } }),

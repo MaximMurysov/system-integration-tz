@@ -7,6 +7,7 @@ import {
   taskText,
   uuidSchema,
 } from './primitives';
+import { reconciliationRecordSchema } from './reconciliation';
 
 export const incidentStatusSchema = z.enum([
   'NONE',
@@ -121,6 +122,12 @@ export const incidentDetailSchema = z.strictObject({
   incident: incidentDetailRecordSchema,
   auditLog: z.array(incidentAuditEntrySchema),
   protocolErrors: z.array(incidentProtocolErrorSchema),
+  reconciliations: z.array(reconciliationRecordSchema),
+});
+
+export const reconcileTaskResponseSchema = z.strictObject({
+  record: reconciliationRecordSchema,
+  detail: incidentDetailSchema,
 });
 
 export type IncidentStatus = z.infer<typeof incidentStatusSchema>;
@@ -139,3 +146,4 @@ export type IncidentList = z.infer<typeof incidentListSchema>;
 export type IncidentAuditEntry = z.infer<typeof incidentAuditEntrySchema>;
 export type IncidentProtocolError = z.infer<typeof incidentProtocolErrorSchema>;
 export type IncidentDetail = z.infer<typeof incidentDetailSchema>;
+export type ReconcileTaskResponse = z.infer<typeof reconcileTaskResponseSchema>;

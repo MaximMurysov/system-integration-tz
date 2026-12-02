@@ -4,21 +4,34 @@ import {
   BadRequestException,
   ConflictException,
   Controller,
+  Get,
+  Header,
+  Inject,
   Injectable,
+  NotFoundException,
+  Param,
   Post,
   Req,
   Res,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   createTaskSchema,
   deliveryRequestSchema,
+  uuidSchema,
 } from '@system-integration/contracts';
+import type { ExternalOperationState } from '@system-integration/contracts';
 import type { EmulatorDatabase } from '@system-integration/emulator-db';
 import { isTemporaryDatabaseError } from '@system-integration/emulator-db';
 import getRawBody from 'raw-body';
 import { eventDelayMs } from './fault-parameters';
 import { waitForCommittedExecution } from './drop-response-wait';
+import { readOperationState } from './operation-state';
+import {
+  reconciliationSecretKey,
+  verifyReconciliationHeaders,
+} from './reconciliation-auth';
 
 export class OperationsRepository {
   constructor(private readonly db: EmulatorDatabase) {}
@@ -105,6 +118,10 @@ export class OperationsRepository {
       (await this.db.executionRecord.count({ where: { operationId } })) === 1
     );
   }
+
+  readState(operationId: string): Promise<ExternalOperationState> {
+    return readOperationState(this.db, operationId);
+  }
 }
 
 @Injectable()
@@ -136,11 +153,45 @@ export class OperationsService {
       throw error;
     }
   }
+  async readState(operationId: string) {
+    try {
+      return await this.repository.readState(operationId);
+    } catch (error) {
+      if (isTemporaryDatabaseError(error))
+        throw new ServiceUnavailableException();
+      throw error;
+    }
+  }
 }
 
 @Controller('api/operations')
 export class OperationsController {
-  constructor(private readonly service: OperationsService) {}
+  constructor(
+    private readonly service: OperationsService,
+    @Inject(reconciliationSecretKey)
+    private readonly reconciliationSecret?: string,
+  ) {}
+
+  @Get(':operationId')
+  @Header('Cache-Control', 'no-store')
+  readState(
+    @Req() request: IncomingMessage,
+    @Param('operationId') operationId: string,
+  ) {
+    if (!this.reconciliationSecret) throw new NotFoundException();
+    if (
+      !verifyReconciliationHeaders(
+        this.reconciliationSecret,
+        request.headers,
+        operationId,
+      )
+    ) {
+      throw new UnauthorizedException();
+    }
+    const parsed = uuidSchema.safeParse(operationId);
+    if (!parsed.success) throw new BadRequestException();
+    return this.service.readState(parsed.data);
+  }
 
   @Post()
   async accept(
