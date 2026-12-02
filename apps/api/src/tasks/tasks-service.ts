@@ -55,7 +55,50 @@ export class TasksService {
       this.repository.history(id, this.ownership.scope(user)),
     );
     if (!task) throw new NotFoundException();
-    return task.history;
+    return task.history.map((entry) => {
+      if (entry.eventType === 'TASK_CREATED') {
+        return {
+          id: entry.id,
+          taskId: entry.taskId,
+          eventType: 'TASK_CREATED' as const,
+          authorId: entry.authorId!,
+          createdAt: entry.createdAt,
+        };
+      }
+      if (entry.eventType === 'EXTERNAL_ACCEPTED') {
+        return {
+          id: entry.id,
+          taskId: entry.taskId,
+          eventType: 'EXTERNAL_ACCEPTED' as const,
+          externalEventId: entry.externalEventId!,
+          version: 1 as const,
+          occurredAt: entry.occurredAt!,
+          createdAt: entry.createdAt,
+        };
+      }
+      if (entry.eventType === 'EXECUTION_SUCCEEDED') {
+        return {
+          id: entry.id,
+          taskId: entry.taskId,
+          eventType: 'EXECUTION_SUCCEEDED' as const,
+          externalEventId: entry.externalEventId!,
+          version: 2 as const,
+          executionId: entry.executionId!,
+          occurredAt: entry.occurredAt!,
+          createdAt: entry.createdAt,
+        };
+      }
+      return {
+        id: entry.id,
+        taskId: entry.taskId,
+        eventType: 'EXECUTION_REJECTED' as const,
+        externalEventId: entry.externalEventId!,
+        version: 2 as const,
+        errorCode: entry.errorCode!,
+        occurredAt: entry.occurredAt!,
+        createdAt: entry.createdAt,
+      };
+    });
   }
   async attempts(user: AuthUser, id: string) {
     const task = await this.storage(() =>

@@ -42,6 +42,7 @@ for (const key of ['MAIN_TEST_DB_PORT', 'EMULATOR_TEST_DB_PORT']) {
 async function runPlaywright(signal) {
   const lifecycle = new AbortController();
   const childSignal = AbortSignal.any([lifecycle.signal, signal]);
+  const inboxSecret = randomBytes(24).toString('hex');
   const apiEnv = {
     ...environmentForDatabase('main', env),
     HOST: '127.0.0.1',
@@ -49,13 +50,18 @@ async function runPlaywright(signal) {
     AUTH_ORIGIN: '',
     WEB_PORT: env.SI_E2E_WEB_PORT ?? '15180',
     AUTH_ALLOW_INSECURE_LOCAL_HTTP: 'true',
+    INBOX_ENABLED: 'true',
+    INBOX_WEBHOOK_SECRET: inboxSecret,
   };
   const api = runNode(['apps/api/dist/main.js'], {
     env: apiEnv,
     signal: childSignal,
   });
   const tests = runNode(['node_modules/@playwright/test/cli.js', 'test'], {
-    env: withoutDatabaseEnvironment(env),
+    env: {
+      ...withoutDatabaseEnvironment(env),
+      SI_E2E_INBOX_SECRET: inboxSecret,
+    },
     signal: childSignal,
   });
   try {

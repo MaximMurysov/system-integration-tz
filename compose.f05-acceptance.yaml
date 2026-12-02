@@ -1,0 +1,23 @@
+name: system-integration-f05-acceptance
+
+services:
+  api:
+    environment:
+      INBOX_ENABLED: 'true'
+      INBOX_WEBHOOK_SECRET: '${INBOX_WEBHOOK_SECRET:?Set shared inbox webhook secret (min 32 ASCII chars)}'
+  worker:
+    environment:
+      WORKER_DELIVERY_ENABLED: 'true'
+      WORKER_DELIVERY_URL: 'http://emulator:3001/api/operations'
+    depends_on:
+      emulator: { condition: service_healthy }
+  emulator:
+    environment:
+      EMULATOR_DEMO_ENABLED: 'true'
+      EMULATOR_ADMIN_SECRET: '${EMULATOR_ADMIN_SECRET:?Set a separate demo management secret}'
+      EMULATOR_ADMIN_ORIGIN: 'http://127.0.0.1:${EMULATOR_PORT:-3001}'
+      EMULATOR_ADMIN_TRUSTED_IP: '${EMULATOR_ADMIN_TRUSTED_IP:?Set the local Docker gateway address}'
+      EMULATOR_EVENT_URL: 'http://api:3000/api/inbox/events'
+      EMULATOR_EVENT_SECRET: '${INBOX_WEBHOOK_SECRET:?Set shared inbox webhook secret (min 32 ASCII chars)}'
+    depends_on:
+      api: { condition: service_healthy }
