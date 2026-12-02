@@ -1,7 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { externalEventSchema } from '@system-integration/contracts';
 import type { EmulatorDatabase } from '@system-integration/emulator-db';
+
+const eventSecretPattern = /^[\x21-\x7e]{32,}$/;
 
 export class EventDispatcher
   implements OnApplicationBootstrap, OnModuleDestroy
@@ -13,6 +15,7 @@ export class EventDispatcher
   constructor(
     private readonly db: EmulatorDatabase,
     private readonly url: string | undefined,
+    private readonly secret?: string,
   ) {
     if (url) {
       const parsed = new URL(url);
@@ -23,6 +26,9 @@ export class EventDispatcher
         parsed.hash
       )
         throw new Error('Invalid emulator event URL');
+    }
+    if (secret !== undefined && !eventSecretPattern.test(secret)) {
+      throw new Error('Invalid emulator event secret');
     }
   }
   onApplicationBootstrap() {
@@ -98,10 +104,23 @@ export class EventDispatcher
         this.abort.signal,
         AbortSignal.timeout(1500),
       ]);
+      const body = JSON.stringify(parsed.data);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (this.secret) {
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const signature = createHmac('sha256', this.secret)
+          .update(`${timestamp}.`)
+          .update(body, 'utf8')
+          .digest('hex');
+        headers['X-Event-Timestamp'] = timestamp;
+        headers['X-Event-Signature'] = `sha256=${signature}`;
+      }
       const response = await fetch(this.url!, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed.data),
+        headers,
+        body,
         signal,
         redirect: 'manual',
       });

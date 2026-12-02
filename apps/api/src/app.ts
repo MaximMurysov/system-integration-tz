@@ -8,12 +8,15 @@ import {
 } from '@system-integration/service-runtime';
 import { AuthModule } from './auth/auth-module';
 import { readAuthConfig } from './auth/auth-config';
+import { InboxModule } from './inbox/inbox-module';
+import { readInboxConfig } from './inbox/inbox-config';
 import { TasksModule } from './tasks/tasks-module';
 
 @Module({})
 export class ApiModule {
   static register(env: NodeJS.ProcessEnv, databaseUrl: string): DynamicModule {
     const authConfig = readAuthConfig(env);
+    const inboxConfig = readInboxConfig(env);
     const database = createDatabase(databaseUrl);
     return {
       module: ApiModule,
@@ -21,6 +24,7 @@ export class ApiModule {
         HealthModule.register(() => database, 'main'),
         AuthModule.register(database, authConfig),
         TasksModule.register(database),
+        InboxModule.register(database, inboxConfig),
       ],
       exports: [AuthModule],
     };

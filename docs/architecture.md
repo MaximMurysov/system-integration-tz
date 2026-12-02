@@ -1,5 +1,11 @@
 # Архитектура
 
+## Приём результатов F05 (Inbox)
+
+`apps/api` принимает асинхронные события эмулятора на `POST /api/inbox/events` (модуль `InboxController → InboxService → InboxRepository`). Маршрут выключен по умолчанию (`404` при `INBOX_ENABLED !== 'true'`), закрыт регистронезависимым правилом Nginx `location ~ ^/api/(?i:inbox)(?:/|$)` на внешнем `web` и защищён проверкой `HMAC-SHA256` по `${X-Event-Timestamp}.${rawBody}` с окном `±300` с до разбора JSON. `EventDispatcher` эмулятора поддерживает опциональный `EMULATOR_EVENT_SECRET` и подписывает каждую попытку свежим timestamp.
+
+Обработка выполняется атомарно в PostgreSQL (`READ COMMITTED`) под `SELECT ... FOR UPDATE` на строке `tasks`: `inbox_events` обеспечивает `PK(event_id)` и `UNIQUE(operation_id, version)`, условный `UPDATE tasks` гарантирует монотонность `last_event_version` и инварианты `CHECK`, а `task_history` фиксирует `EXTERNAL_ACCEPTED`, `EXECUTION_SUCCEEDED` и `EXECUTION_REJECTED`. Конфликты `eventId`/версий и неизвестные `operationId` не перетирают состояние, записываются в `inbox_protocol_errors` и возвращают `409`/`404`. `deliveryStatus` остаётся в зоне ответственности `Worker` и не затирает `executionStatus`. [Техдизайн F05](features/F05-inbox-results.md)
+
 ## Эмулятор F04 — работа в процессе
 
 Эмулятор использует собственную PostgreSQL и не читает основную БД. `POST /api/operations` фиксирует операцию и событие принятия в транзакции. Конкурентные повторы разрешаются уникальным `operationId`; другая нагрузка с тем же идентификатором даёт конфликт. Фоновый исполнитель захватывает готовую строку через `FOR UPDATE SKIP LOCKED` и транзакционно сохраняет терминальное состояние, независимую запись исполнения, событие и задание доставки. Для отказа запись успешного исполнения не создаётся. Время готовности задаёт PostgreSQL; сетевые вызовы не удерживают транзакцию.

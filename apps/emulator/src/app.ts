@@ -33,7 +33,11 @@ class EmulatorModule {
         {
           provide: EventDispatcher,
           useFactory: () =>
-            new EventDispatcher(database, env.EMULATOR_EVENT_URL),
+            new EventDispatcher(
+              database,
+              env.EMULATOR_EVENT_URL,
+              env.EMULATOR_EVENT_SECRET || undefined,
+            ),
         },
         {
           provide: AdminService,

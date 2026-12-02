@@ -118,8 +118,19 @@ async function checkAuthProxy(signal) {
     (await call('/me', { headers: { Cookie: cookie } })).status,
     401,
   );
+  for (const path of ['/api/inbox/events', '/api/INBOX/events']) {
+    const blocked = await fetch(origin + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+    });
+    assert.equal(blocked.status, 404, `Nginx must block ${path}`);
+    assert.equal(blocked.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(await blocked.json(), { status: 404, title: 'Not Found' });
+  }
   console.log(
-    `web auth proxy at ${origin} -> login at 8192 bytes, different-port 403, oversized JSON 413, me, logout, revoked session`,
+    `web auth proxy at ${origin} -> login at 8192 bytes, different-port 403, oversized JSON 413, me, logout, revoked session, inbox proxy 404`,
   );
 }
 

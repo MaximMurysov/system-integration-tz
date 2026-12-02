@@ -52,6 +52,8 @@ model Session {
 
 enum ExecutionStatus {
   NOT_CONFIRMED
+  SUCCEEDED
+  REJECTED
 }
 
 enum DeliveryStatus {
@@ -64,6 +66,26 @@ enum DeliveryStatus {
 
 enum TaskEventType {
   TASK_CREATED
+  EXTERNAL_ACCEPTED
+  EXECUTION_SUCCEEDED
+  EXECUTION_REJECTED
+}
+
+enum ExternalEventStatus {
+  ACCEPTED
+  SUCCEEDED
+  REJECTED
+}
+
+enum InboxOutcome {
+  APPLIED
+  STALE
+}
+
+enum InboxConflictReason {
+  EVENT_ID_CONFLICT
+  VERSION_CONFLICT
+  UNKNOWN_OPERATION
 }
 
 enum OutboxStatus {
@@ -91,12 +113,18 @@ model Task {
   payloadHash     String          @map("payload_hash") @db.Char(64)
   title           String          @db.VarChar(200)
   description     String          @db.VarChar(2000)
-  executionStatus ExecutionStatus @default(NOT_CONFIRMED) @map("execution_status")
-  deliveryStatus  DeliveryStatus  @default(PENDING) @map("delivery_status")
-  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
-  history         TaskHistory[]
-  outbox          Outbox?
+  executionStatus     ExecutionStatus      @default(NOT_CONFIRMED) @map("execution_status")
+  deliveryStatus      DeliveryStatus       @default(PENDING) @map("delivery_status")
+  lastEventVersion    Int                  @default(0) @map("last_event_version")
+  externalExecutionId String?              @map("external_execution_id") @db.Uuid
+  externalErrorCode   String?              @map("external_error_code") @db.VarChar(64)
+  confirmedAt         DateTime?            @map("confirmed_at") @db.Timestamptz(3)
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+  history             TaskHistory[]
+  outbox              Outbox?
+  inboxEvents         InboxEvent[]
+  protocolErrors      InboxProtocolError[]
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, createdAt(sort: Desc), id(sort: Desc)])
@@ -105,17 +133,58 @@ model Task {
 }
 
 model TaskHistory {
-  id        String        @id @default(uuid()) @db.Uuid
-  taskId    String        @map("task_id") @db.Uuid
-  task      Task          @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  eventType TaskEventType @map("event_type")
-  authorId  String        @map("author_id") @db.Uuid
-  author    User          @relation(fields: [authorId], references: [id], onDelete: Restrict)
-  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  id              String        @id @default(uuid()) @db.Uuid
+  taskId          String        @map("task_id") @db.Uuid
+  task            Task          @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  eventType       TaskEventType @map("event_type")
+  authorId        String?       @map("author_id") @db.Uuid
+  author          User?         @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  externalEventId String?       @unique @map("external_event_id") @db.Uuid
+  externalEvent   InboxEvent?   @relation(fields: [externalEventId], references: [eventId], onDelete: Restrict)
+  eventVersion    Int?          @map("event_version")
+  occurredAt      DateTime?     @map("occurred_at") @db.Timestamptz(3)
+  executionId     String?       @map("execution_id") @db.Uuid
+  errorCode       String?       @map("error_code") @db.VarChar(64)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([taskId, eventType])
   @@index([taskId, createdAt, id])
   @@map("task_history")
+}
+
+model InboxEvent {
+  eventId      String              @id @map("event_id") @db.Uuid
+  taskId       String              @map("task_id") @db.Uuid
+  task         Task                @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  operationId  String              @map("operation_id") @db.Uuid
+  version      Int
+  status       ExternalEventStatus
+  payloadHash  String              @map("payload_hash") @db.Char(64)
+  payload      Json
+  outcome      InboxOutcome
+  occurredAt   DateTime            @map("occurred_at") @db.Timestamptz(3)
+  receivedAt   DateTime            @default(now()) @map("received_at") @db.Timestamptz(3)
+  historyEntry TaskHistory?
+
+  @@unique([operationId, version])
+  @@index([taskId, version])
+  @@map("inbox_events")
+}
+
+model InboxProtocolError {
+  id          String              @id @default(uuid()) @db.Uuid
+  taskId      String?             @map("task_id") @db.Uuid
+  task        Task?               @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  eventId     String              @map("event_id") @db.Uuid
+  operationId String              @map("operation_id") @db.Uuid
+  version     Int
+  reasonCode  InboxConflictReason @map("reason_code")
+  payloadHash String              @map("payload_hash") @db.Char(64)
+  receivedAt  DateTime            @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  @@index([operationId, receivedAt(sort: Desc)])
+  @@index([taskId, receivedAt(sort: Desc)])
+  @@map("inbox_protocol_errors")
 }
 
 model Outbox {

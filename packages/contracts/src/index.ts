@@ -32,7 +32,11 @@ export type AuthSession = z.infer<typeof authSessionSchema>;
 export type AuthUser = AuthSession['user'];
 
 export const uuidSchema = z.uuid();
-export const executionStatusSchema = z.enum(['NOT_CONFIRMED']);
+export const executionStatusSchema = z.enum([
+  'NOT_CONFIRMED',
+  'SUCCEEDED',
+  'REJECTED',
+]);
 export const deliveryStatusSchema = z.enum([
   'PENDING',
   'SENDING',
@@ -75,6 +79,11 @@ export const externalEventSchema = z.discriminatedUnion('status', [
     result: z.strictObject({ code: z.literal('REJECTED_BY_SCENARIO') }),
   }),
 ]);
+export type ExternalEvent = z.infer<typeof externalEventSchema>;
+export const inboxAckSchema = z.strictObject({
+  status: z.enum(['applied', 'duplicate', 'stale']),
+});
+export type InboxAck = z.infer<typeof inboxAckSchema>;
 const taskText = (maximum: number) =>
   z
     .pipe(
@@ -131,14 +140,46 @@ export const taskListSchema = z.strictObject({
   pageSize: z.number(),
 });
 export const taskHistorySchema = z.array(
-  z.strictObject({
-    id: uuidSchema,
-    taskId: uuidSchema,
-    eventType: z.literal('TASK_CREATED'),
-    authorId: uuidSchema,
-    createdAt: z.iso.datetime(),
-  }),
+  z.discriminatedUnion('eventType', [
+    z.strictObject({
+      id: uuidSchema,
+      taskId: uuidSchema,
+      eventType: z.literal('TASK_CREATED'),
+      authorId: uuidSchema,
+      createdAt: z.iso.datetime(),
+    }),
+    z.strictObject({
+      id: uuidSchema,
+      taskId: uuidSchema,
+      eventType: z.literal('EXTERNAL_ACCEPTED'),
+      externalEventId: uuidSchema,
+      version: z.literal(1),
+      occurredAt: z.iso.datetime(),
+      createdAt: z.iso.datetime(),
+    }),
+    z.strictObject({
+      id: uuidSchema,
+      taskId: uuidSchema,
+      eventType: z.literal('EXECUTION_SUCCEEDED'),
+      externalEventId: uuidSchema,
+      version: z.literal(2),
+      executionId: uuidSchema,
+      occurredAt: z.iso.datetime(),
+      createdAt: z.iso.datetime(),
+    }),
+    z.strictObject({
+      id: uuidSchema,
+      taskId: uuidSchema,
+      eventType: z.literal('EXECUTION_REJECTED'),
+      externalEventId: uuidSchema,
+      version: z.literal(2),
+      errorCode: z.string(),
+      occurredAt: z.iso.datetime(),
+      createdAt: z.iso.datetime(),
+    }),
+  ]),
 );
+export type TaskHistoryEvent = z.infer<typeof taskHistorySchema>[number];
 export const deliveryAttemptsSchema = z.array(
   z.strictObject({
     id: uuidSchema,
