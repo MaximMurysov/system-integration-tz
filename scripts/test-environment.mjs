@@ -44,6 +44,7 @@ async function runPlaywright(signal) {
   const childSignal = AbortSignal.any([lifecycle.signal, signal]);
   const inboxSecret = randomBytes(24).toString('hex');
   const reconciliationSecret = randomBytes(24).toString('hex');
+  const controlSecret = randomBytes(24).toString('hex');
   const emulatorPort = env.SI_E2E_EMULATOR_PORT ?? '13081';
   const apiEnv = {
     ...environmentForDatabase('main', env),
@@ -57,12 +58,16 @@ async function runPlaywright(signal) {
     RECONCILIATION_ENABLED: 'true',
     RECONCILIATION_URL: `http://127.0.0.1:${emulatorPort}/api/operations`,
     RECONCILIATION_SECRET: reconciliationSecret,
+    EMULATOR_CONTROL_ENABLED: 'true',
+    EMULATOR_CONTROL_URL: `http://127.0.0.1:${emulatorPort}/api/control`,
+    EMULATOR_CONTROL_SECRET: controlSecret,
   };
   const emulatorEnv = {
     ...environmentForDatabase('emulator', env),
     HOST: '127.0.0.1',
     PORT: emulatorPort,
     EMULATOR_RECONCILIATION_SECRET: reconciliationSecret,
+    EMULATOR_CONTROL_SECRET: controlSecret,
   };
   const retryOperationId = execFileSync(
     process.execPath,

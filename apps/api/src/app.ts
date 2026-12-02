@@ -8,6 +8,8 @@ import {
 } from '@system-integration/service-runtime';
 import { AuthModule } from './auth/auth-module';
 import { readAuthConfig } from './auth/auth-config';
+import { EmulatorControlModule } from './emulator-control/emulator-control-module';
+import { readEmulatorControlConfig } from './emulator-control/emulator-control-config';
 import { InboxModule } from './inbox/inbox-module';
 import { readInboxConfig } from './inbox/inbox-config';
 import { OperatorModule } from './operator/operator-module';
@@ -21,6 +23,7 @@ export class ApiModule {
     const authConfig = readAuthConfig(env);
     const inboxConfig = readInboxConfig(env);
     const reconciliationConfig = readReconciliationConfig(env);
+    const emulatorControlConfig = readEmulatorControlConfig(env);
     const database = createDatabase(databaseUrl);
     return {
       module: ApiModule,
@@ -31,6 +34,7 @@ export class ApiModule {
         InboxModule.register(database, inboxConfig),
         OperatorModule.register(database),
         ReconciliationModule.register(database, reconciliationConfig),
+        EmulatorControlModule.register(emulatorControlConfig),
       ],
       exports: [AuthModule],
     };

@@ -14,6 +14,8 @@ import {
 import { Executor } from './executor';
 import { EventDispatcher } from './event-dispatcher';
 import { AdminController, AdminService } from './admin';
+import { ControlController, ControlService } from './control';
+import { controlSecretKey, readEmulatorControlSecret } from './control-auth';
 import {
   readEmulatorReconciliationSecret,
   reconciliationSecretKey,
@@ -24,14 +26,19 @@ class EmulatorModule {
   static register(databaseUrl: string, env: NodeJS.ProcessEnv): DynamicModule {
     const database = createDatabase(databaseUrl);
     const reconciliationSecret = readEmulatorReconciliationSecret(env);
+    const controlSecret = readEmulatorControlSecret(env);
     return {
       module: EmulatorModule,
       imports: [HealthModule.register(() => database, 'emulator')],
-      controllers: [OperationsController, AdminController],
+      controllers: [OperationsController, AdminController, ControlController],
       providers: [
         {
           provide: reconciliationSecretKey,
           useValue: reconciliationSecret,
+        },
+        {
+          provide: controlSecretKey,
+          useValue: controlSecret,
         },
         {
           provide: OperationsRepository,
@@ -51,6 +58,12 @@ class EmulatorModule {
         {
           provide: AdminService,
           useFactory: () => new AdminService(database, env),
+        },
+        {
+          provide: ControlService,
+          inject: [AdminService],
+          useFactory: (admin: AdminService) =>
+            new ControlService(database, admin),
         },
       ],
     };

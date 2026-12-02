@@ -1,9 +1,19 @@
 import type {
   DeliveryAttemptTrigger,
   IncidentAuditAction,
+  IncidentProtocolError,
   IncidentReasonCode,
   IncidentStatus,
 } from '@system-integration/contracts';
+
+export const protocolErrorLabels: Record<
+  IncidentProtocolError['reasonCode'],
+  string
+> = {
+  EVENT_ID_CONFLICT: 'Конфликт идентификатора события',
+  VERSION_CONFLICT: 'Конфликт версии события',
+  UNKNOWN_OPERATION: 'Неизвестная операция во внешнем событии',
+};
 
 export const incidentStatusLabels: Record<IncidentStatus, string> = {
   NONE: 'Нет',

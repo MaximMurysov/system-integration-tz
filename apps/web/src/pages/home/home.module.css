@@ -1,15 +1,28 @@
 .layout {
   min-height: 100vh;
   display: grid;
-  align-content: center;
+  align-content: start;
   justify-items: center;
-  padding: 32px 20px;
+  padding: 24px 16px;
 }
 
 .content {
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
-  width: min(100%, 544px);
+  width: min(100%, 1160px);
   display: grid;
   gap: 16px;
+}
+
+.content :global(.ant-tag) {
+  white-space: normal;
+  height: auto;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.content :global(.ant-select),
+.content :global(.ant-space-item) {
+  max-width: 100%;
+  min-width: 0;
 }

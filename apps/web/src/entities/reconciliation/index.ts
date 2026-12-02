@@ -124,10 +124,16 @@ async function readReconciliationData(
   return body;
 }
 
-export function taskReconciliationsQuery(session: AuthSession, taskId: string) {
+export function taskReconciliationsQuery(
+  session: AuthSession,
+  taskId: string,
+  refetchInterval: number | false = false,
+) {
   return queryOptions({
     queryKey: [...reconciliationKey(session.user), 'task', taskId],
     retry: false,
+    refetchInterval,
+    refetchIntervalInBackground: false,
     queryFn: async (context) =>
       reconciliationListSchema.parse(
         await readReconciliationData(

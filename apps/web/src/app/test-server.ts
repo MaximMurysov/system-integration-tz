@@ -5,8 +5,14 @@ export const server = setupServer(
   http.get('http://status.test/api/tasks', () =>
     HttpResponse.json({ items: [], total: 0, page: 1, pageSize: 20 }),
   ),
+  http.get('http://status.test/api/tasks/:id/history', () =>
+    HttpResponse.json([]),
+  ),
   http.get('http://status.test/api/operator/incidents', () =>
     HttpResponse.json({ items: [], total: 0, page: 1, pageSize: 20 }),
+  ),
+  http.get('http://status.test/api/operator/emulator/state', () =>
+    HttpResponse.json({ code: 'EMULATOR_CONTROL_DISABLED' }, { status: 503 }),
   ),
   http.get(
     'http://status.test/api/auth/me',
