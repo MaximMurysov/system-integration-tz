@@ -16,3 +16,82 @@ model ServiceMetadata {
 
   @@map("service_metadata")
 }
+
+model ExternalOperation {
+  operationId    String           @id @map("operation_id") @db.Uuid
+  title          String
+  description    String
+  status         String           @default("ACCEPTED")
+  scenario       String           @default("NORMAL")
+  scenarioParams Json?            @map("scenario_params")
+  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  executeAfter   DateTime         @default(now()) @map("execute_after") @db.Timestamptz
+  execution      ExecutionRecord?
+  events         ExternalEvent[]
+
+  @@index([status, executeAfter, createdAt])
+  @@map("external_operations")
+}
+
+model FaultScenario {
+  id        String   @id @db.Uuid
+  mode      String
+  remaining Int
+  params    Json     @default("{}")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("fault_scenarios")
+}
+
+model ExecutionRecord {
+  executionId String            @id @map("execution_id") @db.Uuid
+  operationId String            @unique @map("operation_id") @db.Uuid
+  effect      Json
+  operation   ExternalOperation @relation(fields: [operationId], references: [operationId], onDelete: Restrict, onUpdate: Restrict)
+  executedAt  DateTime          @default(now()) @map("executed_at") @db.Timestamptz
+
+  @@map("execution_records")
+}
+
+model ExternalEvent {
+  eventId     String            @id @map("event_id") @db.Uuid
+  operationId String            @map("operation_id") @db.Uuid
+  operation   ExternalOperation @relation(fields: [operationId], references: [operationId], onDelete: Restrict, onUpdate: Restrict)
+  version     Int
+  status      String
+  content     Json
+  occurredAt  DateTime          @default(now()) @map("occurred_at") @db.Timestamptz
+  deliveries  EventDelivery[]
+
+  @@unique([operationId, version])
+  @@map("external_events")
+}
+
+model EventDelivery {
+  id            String                 @id @db.Uuid
+  eventId       String                 @map("event_id") @db.Uuid
+  event         ExternalEvent          @relation(fields: [eventId], references: [eventId], onDelete: Restrict, onUpdate: Restrict)
+  status        String                 @default("PENDING")
+  attempts      Int                    @default(0)
+  nextAttemptAt DateTime               @default(now()) @map("next_attempt_at") @db.Timestamptz
+  leaseToken    String?                @map("lease_token") @db.Uuid
+  leaseUntil    DateTime?              @map("lease_until") @db.Timestamptz
+  history       EventDeliveryAttempt[]
+
+  @@index([status, nextAttemptAt])
+  @@map("event_deliveries")
+}
+
+model EventDeliveryAttempt {
+  id            String        @id @db.Uuid
+  deliveryId    String        @map("delivery_id") @db.Uuid
+  delivery      EventDelivery @relation(fields: [deliveryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  attemptNumber Int           @map("attempt_number")
+  status        String
+  startedAt     DateTime      @default(now()) @map("started_at") @db.Timestamptz
+  finishedAt    DateTime?     @map("finished_at") @db.Timestamptz
+  httpStatus    Int?          @map("http_status")
+
+  @@unique([deliveryId, attemptNumber])
+  @@map("event_delivery_attempts")
+}

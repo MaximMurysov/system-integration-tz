@@ -80,12 +80,18 @@ importers:
       '@nestjs/common':
         specifier: 11.1.9
         version: 11.1.9(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@system-integration/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@system-integration/emulator-db':
         specifier: workspace:*
         version: link:../../packages/emulator-db
       '@system-integration/service-runtime':
         specifier: workspace:*
         version: link:../../packages/service-runtime
+      raw-body:
+        specifier: 3.0.2
+        version: 3.0.2
       reflect-metadata:
         specifier: 0.2.2
         version: 0.2.2
