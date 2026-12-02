@@ -35,6 +35,10 @@ export function show(active = session, configure?: () => void) {
     http.get('http://status.test/api/operator/incidents', () =>
       HttpResponse.json({ items: [], total: 0, page: 1, pageSize: 20 }),
     ),
+    http.get(
+      'http://status.test/api/operator/tasks/:taskId/reconciliations',
+      () => HttpResponse.json([]),
+    ),
   );
   configure?.();
   const client = new QueryClient({

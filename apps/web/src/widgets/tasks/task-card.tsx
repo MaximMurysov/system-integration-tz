@@ -15,6 +15,7 @@ import {
   attemptTriggerLabels,
   incidentStatusLabels,
 } from '../../entities/incident';
+import { ReconcileTaskPanel } from '../../features/reconcile-task';
 
 export { deliveryLabels, executionLabels };
 
@@ -141,6 +142,9 @@ export function TaskCard({
           </li>
         ))}
       </ol>
+      {session.user.role === 'OPERATOR' && (
+        <ReconcileTaskPanel session={session} taskId={id} />
+      )}
     </Card>
   );
 }

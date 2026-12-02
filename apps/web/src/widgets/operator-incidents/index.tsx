@@ -8,6 +8,7 @@ import {
   incidentStatusLabels,
 } from '../../entities/incident';
 import { deliveryLabels, executionLabels } from '../../entities/task';
+import { BatchReconcileButton } from '../../features/reconcile-task';
 import { IncidentCard } from './incident-card';
 
 const queueStatusOptions = [
@@ -56,6 +57,7 @@ export function OperatorIncidents({ session }: { session: AuthSession }) {
           }}
         />
         <Button onClick={() => void list.refetch()}>Обновить очередь</Button>
+        <BatchReconcileButton session={session} />
       </div>
 
       {list.isPending && <p role="status">Загрузка очереди проблем…</p>}

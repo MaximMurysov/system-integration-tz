@@ -32,8 +32,9 @@ model User {
   sessions        Session[]
   tasks           Task[]
   taskHistory     TaskHistory[]
-  closedIncidents Task[]             @relation("IncidentClosedBy")
-  incidentAudits  IncidentAuditLog[]
+  closedIncidents    Task[]              @relation("IncidentClosedBy")
+  incidentAudits     IncidentAuditLog[]
+  reconciliationRuns ReconciliationRun[]
 
   @@map("users")
 }
@@ -130,6 +131,32 @@ enum DeliveryAttemptTrigger {
   MANUAL
 }
 
+enum ReconciliationExternalState {
+  NOT_FOUND
+  ACCEPTED
+  SUCCEEDED
+  REJECTED
+}
+
+enum ReconciliationOutcome {
+  RESTORED_TERMINAL
+  SYNCED_ACCEPTED
+  SYNCED_DELIVERY
+  NO_CHANGE
+  CONFLICT
+}
+
+enum ReconciliationDiscrepancyCode {
+  LOST_TERMINAL_RESULT
+  LOST_ACCEPTANCE
+  LOST_DELIVERY_ACK
+  PAYLOAD_MISMATCH
+  EXTERNAL_MISSING
+  EXTERNAL_STATE_REGRESSED
+  TERMINAL_RESULT_CONFLICT
+  EVENT_CONFLICT
+}
+
 model Task {
   id              String          @id @default(uuid()) @db.Uuid
   operationId     String          @unique @map("operation_id") @db.Uuid
@@ -160,6 +187,7 @@ model Task {
   inboxEvents         InboxEvent[]
   protocolErrors      InboxProtocolError[]
   incidentAudits      IncidentAuditLog[]
+  reconciliationRuns  ReconciliationRun[]
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, createdAt(sort: Desc), id(sort: Desc)])
@@ -279,4 +307,30 @@ model IncidentAuditLog {
 
   @@index([taskId, createdAt, id])
   @@map("incident_audit_logs")
+}
+
+model ReconciliationRun {
+  id                    String                         @id @default(uuid()) @db.Uuid
+  taskId                String                         @map("task_id") @db.Uuid
+  task                  Task                           @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  operationId           String                         @map("operation_id") @db.Uuid
+  actorId               String                         @map("actor_id") @db.Uuid
+  actor                 User                           @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  externalState         ReconciliationExternalState    @map("external_state")
+  outcome               ReconciliationOutcome
+  discrepancyCode       ReconciliationDiscrepancyCode? @map("discrepancy_code")
+  executionStatusBefore ExecutionStatus                @map("execution_status_before")
+  executionStatusAfter  ExecutionStatus                @map("execution_status_after")
+  deliveryStatusBefore  DeliveryStatus                 @map("delivery_status_before")
+  deliveryStatusAfter   DeliveryStatus                 @map("delivery_status_after")
+  incidentStatusBefore  IncidentStatus                 @map("incident_status_before")
+  incidentStatusAfter   IncidentStatus                 @map("incident_status_after")
+  externalExecutionId   String?                        @map("external_execution_id") @db.Uuid
+  externalErrorCode     String?                        @map("external_error_code") @db.VarChar(64)
+  reason                String?                        @db.VarChar(500)
+  createdAt             DateTime                       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([taskId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@map("reconciliation_runs")
 }

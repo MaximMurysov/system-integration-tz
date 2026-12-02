@@ -1,0 +1,309 @@
+import { randomUUID } from 'node:crypto';
+import type { MainDatabase } from '@system-integration/main-db';
+import type {
+  ExternalOperationState,
+  IncidentDetail,
+  IncidentStatus,
+  ReconciliationDiscrepancyCode,
+  ReconciliationOutcome,
+  ReconciliationRecord,
+} from '@system-integration/contracts';
+import { detailSelect, mapDetail } from '../operator/operator-incidents-mapper';
+import {
+  detectReconciliationConflict,
+  normalizeExternalSnapshot,
+  type DeliveryStatus,
+  type ExecutionStatus,
+  type ExistingInboxEventRow,
+  type LockedTaskRow,
+} from './reconciliation-decision';
+import {
+  insertReconciledInboxEvent,
+  insertReconciliationRun,
+  openConflictIncident,
+} from './reconciliation-writes';
+
+const syncableOutboxStatuses = new Set(['PENDING', 'RETRY_WAIT', 'FAILED']);
+
+export type ReconcileApplyResult =
+  | { kind: 'not_found' }
+  | { kind: 'ok'; record: ReconciliationRecord; detail: IncidentDetail };
+
+export class ReconciliationRepository {
+  constructor(private readonly database: MainDatabase) {}
+
+  findTaskRef(
+    taskId: string,
+  ): Promise<{ id: string; operationId: string } | null> {
+    return this.database.task.findUnique({
+      where: { id: taskId },
+      select: { id: true, operationId: true },
+    });
+  }
+
+  async listByTask(taskId: string): Promise<ReconciliationRecord[] | null> {
+    const task = await this.database.task.findUnique({
+      where: { id: taskId },
+      select: { id: true },
+    });
+    if (!task) return null;
+    const rows = await this.database.reconciliationRun.findMany({
+      where: { taskId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 50,
+      include: { actor: { select: { login: true } } },
+    });
+    return rows.map((entry) => ({
+      id: entry.id,
+      taskId: entry.taskId,
+      operationId: entry.operationId,
+      actorId: entry.actorId,
+      actorLogin: entry.actor.login,
+      externalState: entry.externalState,
+      outcome: entry.outcome,
+      discrepancyCode: entry.discrepancyCode,
+      executionStatusBefore: entry.executionStatusBefore,
+      executionStatusAfter: entry.executionStatusAfter,
+      deliveryStatusBefore: entry.deliveryStatusBefore,
+      deliveryStatusAfter: entry.deliveryStatusAfter,
+      incidentStatusBefore: entry.incidentStatusBefore,
+      incidentStatusAfter: entry.incidentStatusAfter,
+      externalExecutionId: entry.externalExecutionId,
+      externalErrorCode: entry.externalErrorCode,
+      reason: entry.reason,
+      createdAt: entry.createdAt.toISOString(),
+    }));
+  }
+
+  listUnconfirmedCandidates(
+    limit: number,
+  ): Promise<{ id: string; operationId: string }[]> {
+    return this.database.task.findMany({
+      where: { executionStatus: 'NOT_CONFIRMED' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: limit,
+      select: { id: true, operationId: true },
+    });
+  }
+
+  applyExternalState(input: {
+    taskId: string;
+    actorId: string;
+    reason?: string;
+    external: ExternalOperationState;
+  }): Promise<ReconcileApplyResult> {
+    const normalized = normalizeExternalSnapshot(input.external);
+    return this.database.$transaction(
+      async (tx) => {
+        const outboxes = await tx.$queryRaw<{ id: string; status: string }[]>`
+          SELECT id, status FROM outbox WHERE task_id = ${input.taskId}::uuid FOR UPDATE`;
+        const tasks = await tx.$queryRaw<LockedTaskRow[]>`
+          SELECT id, operation_id, payload_hash, execution_status, delivery_status,
+                 last_event_version, external_execution_id, external_error_code,
+                 incident_status, incident_reason_code
+          FROM tasks WHERE id = ${input.taskId}::uuid FOR UPDATE`;
+        const task = tasks[0];
+        if (!task) return { kind: 'not_found' as const };
+        const outbox = outboxes[0] ?? null;
+
+        const candidateIds = [
+          normalized.v1?.event.eventId,
+          normalized.v2?.event.eventId,
+        ].filter((id): id is string => Boolean(id));
+        const existingEvents =
+          candidateIds.length > 0
+            ? await tx.$queryRaw<ExistingInboxEventRow[]>`
+                SELECT event_id, task_id, version, payload_hash
+                FROM inbox_events
+                WHERE task_id = ${task.id}::uuid
+                   OR event_id = ANY(${candidateIds}::uuid[])`
+            : await tx.$queryRaw<ExistingInboxEventRow[]>`
+                SELECT event_id, task_id, version, payload_hash
+                FROM inbox_events
+                WHERE task_id = ${task.id}::uuid`;
+
+        const conflictCode = detectReconciliationConflict(
+          task,
+          input.external,
+          normalized,
+          existingEvents,
+        );
+
+        let outcome: ReconciliationOutcome = 'NO_CHANGE';
+        let discrepancyCode: ReconciliationDiscrepancyCode | null = null;
+        let executionAfter: ExecutionStatus = task.execution_status;
+        let deliveryAfter: DeliveryStatus = task.delivery_status;
+        let incidentAfter: IncidentStatus = task.incident_status;
+
+        if (conflictCode) {
+          outcome = 'CONFLICT';
+          discrepancyCode = conflictCode;
+          incidentAfter = 'OPEN';
+          await openConflictIncident(tx, task, conflictCode);
+        } else if (input.external.state !== 'NOT_FOUND') {
+          if (outbox && syncableOutboxStatuses.has(outbox.status)) {
+            const updatedOutbox = await tx.$executeRaw`UPDATE outbox
+              SET status = 'DELIVERED'::"OutboxStatus",
+                  delivered_at = COALESCE(delivered_at, clock_timestamp()),
+                  next_attempt_at = NULL,
+                  last_error_code = NULL,
+                  updated_at = clock_timestamp()
+              WHERE id = ${outbox.id}::uuid
+                AND status IN ('PENDING'::"OutboxStatus", 'RETRY_WAIT'::"OutboxStatus", 'FAILED'::"OutboxStatus")`;
+            if (updatedOutbox === 1) deliveryAfter = 'DELIVERED';
+          }
+
+          let advancedV1 = false;
+          if (
+            normalized.v1 &&
+            !existingEvents.some(
+              (row) => row.task_id === task.id && row.version === 1,
+            )
+          ) {
+            const v1Outcome = task.last_event_version < 1 ? 'APPLIED' : 'STALE';
+            await insertReconciledInboxEvent(
+              tx,
+              task.id,
+              normalized.v1.event,
+              normalized.v1.hash,
+              v1Outcome,
+            );
+            if (v1Outcome === 'APPLIED') {
+              advancedV1 = true;
+              await tx.taskHistory.create({
+                data: {
+                  taskId: task.id,
+                  eventType: 'EXTERNAL_ACCEPTED',
+                  externalEventId: normalized.v1.event.eventId,
+                  eventVersion: 1,
+                  occurredAt: new Date(normalized.v1.event.occurredAt),
+                },
+              });
+            }
+          }
+
+          if (
+            normalized.v2 &&
+            (input.external.state === 'SUCCEEDED' ||
+              input.external.state === 'REJECTED') &&
+            task.execution_status === 'NOT_CONFIRMED'
+          ) {
+            if (
+              !existingEvents.some(
+                (row) => row.task_id === task.id && row.version === 2,
+              )
+            ) {
+              await insertReconciledInboxEvent(
+                tx,
+                task.id,
+                normalized.v2.event,
+                normalized.v2.hash,
+                'APPLIED',
+              );
+              await tx.taskHistory.create({
+                data:
+                  input.external.state === 'SUCCEEDED'
+                    ? {
+                        taskId: task.id,
+                        eventType: 'EXECUTION_SUCCEEDED',
+                        externalEventId: normalized.v2.event.eventId,
+                        eventVersion: 2,
+                        executionId: normalized.externalExecutionId,
+                        occurredAt: new Date(normalized.v2.event.occurredAt),
+                      }
+                    : {
+                        taskId: task.id,
+                        eventType: 'EXECUTION_REJECTED',
+                        externalEventId: normalized.v2.event.eventId,
+                        eventVersion: 2,
+                        errorCode: normalized.externalErrorCode,
+                        occurredAt: new Date(normalized.v2.event.occurredAt),
+                      },
+              });
+            }
+
+            const shouldResolveIncident =
+              task.incident_status === 'OPEN' &&
+              task.incident_reason_code === 'DELIVERY_FAILED';
+            executionAfter = input.external.state;
+            if (shouldResolveIncident) incidentAfter = 'RESOLVED';
+
+            await tx.$executeRaw`UPDATE tasks
+              SET execution_status = ${executionAfter}::"ExecutionStatus",
+                  delivery_status = ${deliveryAfter}::"DeliveryStatus",
+                  last_event_version = 2,
+                  external_execution_id = ${normalized.externalExecutionId}::uuid,
+                  external_error_code = ${normalized.externalErrorCode},
+                  confirmed_at = clock_timestamp(),
+                  incident_status = CASE WHEN ${shouldResolveIncident} THEN 'RESOLVED'::"IncidentStatus" ELSE incident_status END,
+                  incident_resolved_at = CASE WHEN ${shouldResolveIncident} THEN clock_timestamp() ELSE incident_resolved_at END,
+                  updated_at = clock_timestamp()
+              WHERE id = ${task.id}::uuid`;
+
+            if (shouldResolveIncident) {
+              await tx.$executeRaw`INSERT INTO incident_audit_logs (
+                  id, task_id, action, actor_id, reason,
+                  delivery_status_before, delivery_status_after,
+                  execution_status_snapshot, incident_status_before, incident_status_after, created_at
+                ) VALUES (
+                  ${randomUUID()}::uuid,
+                  ${task.id}::uuid,
+                  'INCIDENT_RESOLVED'::"IncidentAuditAction",
+                  NULL,
+                  ${`RECONCILED_${input.external.state}`},
+                  ${task.delivery_status}::"DeliveryStatus",
+                  ${deliveryAfter}::"DeliveryStatus",
+                  ${executionAfter}::"ExecutionStatus",
+                  'OPEN'::"IncidentStatus",
+                  'RESOLVED'::"IncidentStatus",
+                  clock_timestamp()
+                )`;
+            }
+            outcome = 'RESTORED_TERMINAL';
+            discrepancyCode = 'LOST_TERMINAL_RESULT';
+          } else if (advancedV1) {
+            await tx.$executeRaw`UPDATE tasks
+              SET last_event_version = 1,
+                  delivery_status = ${deliveryAfter}::"DeliveryStatus",
+                  updated_at = clock_timestamp()
+              WHERE id = ${task.id}::uuid`;
+            outcome = 'SYNCED_ACCEPTED';
+            discrepancyCode = 'LOST_ACCEPTANCE';
+          } else if (deliveryAfter !== task.delivery_status) {
+            await tx.$executeRaw`UPDATE tasks
+              SET delivery_status = ${deliveryAfter}::"DeliveryStatus",
+                  updated_at = clock_timestamp()
+              WHERE id = ${task.id}::uuid`;
+            outcome = 'SYNCED_DELIVERY';
+            discrepancyCode = 'LOST_DELIVERY_ACK';
+          }
+        }
+
+        const runId = await insertReconciliationRun(tx, {
+          task,
+          actorId: input.actorId,
+          externalState: input.external.state,
+          outcome,
+          discrepancyCode,
+          executionAfter,
+          deliveryAfter,
+          incidentAfter,
+          externalExecutionId: normalized.externalExecutionId,
+          externalErrorCode: normalized.externalErrorCode,
+          reason: input.reason,
+        });
+
+        const detailRow = await tx.task.findUnique({
+          where: { id: task.id },
+          select: detailSelect,
+        });
+        if (!detailRow) return { kind: 'not_found' as const };
+        const detail = mapDetail(detailRow);
+        const record = detail.reconciliations.find((item) => item.id === runId);
+        if (!record) throw new Error('Reconciliation run was not persisted');
+        return { kind: 'ok' as const, record, detail };
+      },
+      { isolationLevel: 'ReadCommitted' },
+    );
+  }
+}

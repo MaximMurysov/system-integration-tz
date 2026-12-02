@@ -8,6 +8,7 @@ import type {
 } from '@system-integration/contracts';
 import {
   activeDeliveryStatuses,
+  detailSelect,
   mapDetail,
   mapSummary,
   summarySelect,
@@ -30,39 +31,7 @@ export class OperatorIncidentsRepository {
   ): Promise<IncidentDetail | null> {
     const row = await reader.task.findUnique({
       where: { id: taskId },
-      select: {
-        ...summarySelect,
-        description: true,
-        externalExecutionId: true,
-        externalErrorCode: true,
-        incidentAudits: {
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          select: {
-            id: true,
-            action: true,
-            actorId: true,
-            actor: { select: { login: true } },
-            reason: true,
-            deliveryStatusBefore: true,
-            deliveryStatusAfter: true,
-            executionStatusSnapshot: true,
-            incidentStatusBefore: true,
-            incidentStatusAfter: true,
-            createdAt: true,
-          },
-        },
-        protocolErrors: {
-          orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
-          take: 50,
-          select: {
-            id: true,
-            eventId: true,
-            version: true,
-            reasonCode: true,
-            receivedAt: true,
-          },
-        },
-      },
+      select: detailSelect,
     });
     return row ? mapDetail(row) : null;
   }

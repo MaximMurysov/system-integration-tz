@@ -43,6 +43,8 @@ async function runPlaywright(signal) {
   const lifecycle = new AbortController();
   const childSignal = AbortSignal.any([lifecycle.signal, signal]);
   const inboxSecret = randomBytes(24).toString('hex');
+  const reconciliationSecret = randomBytes(24).toString('hex');
+  const emulatorPort = env.SI_E2E_EMULATOR_PORT ?? '13081';
   const apiEnv = {
     ...environmentForDatabase('main', env),
     HOST: '127.0.0.1',
@@ -52,6 +54,15 @@ async function runPlaywright(signal) {
     AUTH_ALLOW_INSECURE_LOCAL_HTTP: 'true',
     INBOX_ENABLED: 'true',
     INBOX_WEBHOOK_SECRET: inboxSecret,
+    RECONCILIATION_ENABLED: 'true',
+    RECONCILIATION_URL: `http://127.0.0.1:${emulatorPort}/api/operations`,
+    RECONCILIATION_SECRET: reconciliationSecret,
+  };
+  const emulatorEnv = {
+    ...environmentForDatabase('emulator', env),
+    HOST: '127.0.0.1',
+    PORT: emulatorPort,
+    EMULATOR_RECONCILIATION_SECRET: reconciliationSecret,
   };
   const retryOperationId = execFileSync(
     process.execPath,
@@ -62,6 +73,10 @@ async function runPlaywright(signal) {
       timeout: 15_000,
     },
   ).trim();
+  const emulator = runNode(['apps/emulator/dist/main.js'], {
+    env: emulatorEnv,
+    signal: childSignal,
+  });
   const api = runNode(['apps/api/dist/main.js'], {
     env: apiEnv,
     signal: childSignal,
@@ -70,6 +85,8 @@ async function runPlaywright(signal) {
     env: {
       ...withoutDatabaseEnvironment(env),
       SI_E2E_INBOX_SECRET: inboxSecret,
+      SI_E2E_RECONCILIATION_SECRET: reconciliationSecret,
+      SI_E2E_EMULATOR_PORT: emulatorPort,
       SI_E2E_RETRY_OPERATION_ID: retryOperationId,
     },
     signal: childSignal,
@@ -80,10 +97,15 @@ async function runPlaywright(signal) {
       api.then(() => {
         throw new Error('Playwright API exited before the tests completed');
       }),
+      emulator.then(() => {
+        throw new Error(
+          'Playwright Emulator exited before the tests completed',
+        );
+      }),
     ]);
   } finally {
     lifecycle.abort();
-    await Promise.allSettled([api, tests]);
+    await Promise.allSettled([api, emulator, tests]);
   }
 }
 

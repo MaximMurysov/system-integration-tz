@@ -63,6 +63,7 @@ function makeIncidentDetail(
       },
     ],
     protocolErrors: [],
+    reconciliations: [],
   };
 }
 
