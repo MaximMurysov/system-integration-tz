@@ -18,8 +18,11 @@ if (webPort === apiPort)
 const api = `http://127.0.0.1:${apiPort}`;
 const web = new URL(`http://127.0.0.1:${webPort}`).origin;
 
+const suite =
+  process.env.SI_E2E_SUITE === 'fullstack' ? 'fullstack' : 'default';
+
 export default defineConfig({
-  testDir: './tests/e2e',
+  testDir: suite === 'fullstack' ? './tests/e2e-fullstack' : './tests/e2e',
   workers: 1,
   use: { baseURL: web, browserName: 'chromium', trace: 'retain-on-failure' },
   webServer: {

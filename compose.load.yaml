@@ -1,0 +1,41 @@
+services:
+  api:
+    environment:
+      AUTH_ALLOW_INSECURE_LOCAL_HTTP: 'true'
+      MAIN_DB_POOL_MAX: '${MAIN_DB_POOL_MAX:-4}'
+      INBOX_ENABLED: 'true'
+      INBOX_WEBHOOK_SECRET: '${INBOX_WEBHOOK_SECRET:?Set shared inbox webhook secret}'
+      RECONCILIATION_ENABLED: 'true'
+      RECONCILIATION_URL: 'http://emulator:3001/api/operations'
+      RECONCILIATION_SECRET: '${RECONCILIATION_SECRET:?Set shared reconciliation secret}'
+      EMULATOR_CONTROL_ENABLED: 'true'
+      EMULATOR_CONTROL_URL: 'http://emulator:3001/api/control'
+      EMULATOR_CONTROL_SECRET: '${EMULATOR_CONTROL_SECRET:?Set shared emulator control secret}'
+  worker:
+    environment:
+      MAIN_DB_POOL_MAX: '${MAIN_DB_POOL_MAX:-4}'
+      WORKER_DELIVERY_ENABLED: 'true'
+      WORKER_DELIVERY_URL: 'http://emulator:3001/api/operations'
+    depends_on:
+      emulator: { condition: service_healthy }
+  emulator:
+    environment:
+      EMULATOR_DB_POOL_MAX: '${EMULATOR_DB_POOL_MAX:-4}'
+      EMULATOR_EVENT_URL: 'http://api:3000/api/inbox/events'
+      EMULATOR_EVENT_SECRET: '${INBOX_WEBHOOK_SECRET:?Set shared inbox webhook secret}'
+      EMULATOR_RECONCILIATION_SECRET: '${RECONCILIATION_SECRET:?Set shared reconciliation secret}'
+      EMULATOR_CONTROL_SECRET: '${EMULATOR_CONTROL_SECRET:?Set shared emulator control secret}'
+    depends_on:
+      api: { condition: service_healthy }
+  load-tools:
+    profiles: [tools]
+    build:
+      context: .
+      target: server
+    init: true
+    environment:
+      SI_LOAD_MODE: 'true'
+      MAIN_DATABASE_URL: 'postgresql://si_main:${MAIN_DB_PASSWORD:?Set MAIN_DB_PASSWORD}@main-db:5432/si_main'
+      EMULATOR_DATABASE_URL: 'postgresql://si_emulator:${EMULATOR_DB_PASSWORD:?Set EMULATOR_DB_PASSWORD}@emulator-db:5432/si_emulator'
+      LOAD_USER_PASSWORD: '${LOAD_USER_PASSWORD:?Set LOAD_USER_PASSWORD}'
+    networks: [main-storage, emulator-storage]
