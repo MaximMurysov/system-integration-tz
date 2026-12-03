@@ -10,7 +10,7 @@ import {
 import { run, runComposeProject, runNode } from './process.mjs';
 
 const suite = process.argv[2];
-if (!['integration', 'e2e', 'all'].includes(suite))
+if (!['integration', 'e2e', 'e2e-fullstack', 'all'].includes(suite))
   throw new Error('Unknown test suite');
 
 loadLocalEnv();
@@ -114,6 +114,88 @@ async function runPlaywright(signal) {
   }
 }
 
+async function runPlaywrightFullStack(signal) {
+  const lifecycle = new AbortController();
+  const childSignal = AbortSignal.any([lifecycle.signal, signal]);
+  const inboxSecret = randomBytes(24).toString('hex');
+  const reconciliationSecret = randomBytes(24).toString('hex');
+  const controlSecret = randomBytes(24).toString('hex');
+  const apiPort = env.SI_E2E_API_PORT ?? '13080';
+  const emulatorPort = env.SI_E2E_EMULATOR_PORT ?? '13081';
+  const workerPort = env.SI_E2E_WORKER_PORT ?? '13082';
+  const apiEnv = {
+    ...environmentForDatabase('main', env),
+    HOST: '127.0.0.1',
+    PORT: apiPort,
+    AUTH_ORIGIN: '',
+    WEB_PORT: env.SI_E2E_WEB_PORT ?? '15180',
+    AUTH_ALLOW_INSECURE_LOCAL_HTTP: 'true',
+    INBOX_ENABLED: 'true',
+    INBOX_WEBHOOK_SECRET: inboxSecret,
+    RECONCILIATION_ENABLED: 'true',
+    RECONCILIATION_URL: `http://127.0.0.1:${emulatorPort}/api/operations`,
+    RECONCILIATION_SECRET: reconciliationSecret,
+    EMULATOR_CONTROL_ENABLED: 'true',
+    EMULATOR_CONTROL_URL: `http://127.0.0.1:${emulatorPort}/api/control`,
+    EMULATOR_CONTROL_SECRET: controlSecret,
+  };
+  const emulatorEnv = {
+    ...environmentForDatabase('emulator', env),
+    HOST: '127.0.0.1',
+    PORT: emulatorPort,
+    EMULATOR_EVENT_URL: `http://127.0.0.1:${apiPort}/api/inbox/events`,
+    EMULATOR_EVENT_SECRET: inboxSecret,
+    EMULATOR_RECONCILIATION_SECRET: reconciliationSecret,
+    EMULATOR_CONTROL_SECRET: controlSecret,
+  };
+  const workerEnv = {
+    ...environmentForDatabase('main', env),
+    HOST: '127.0.0.1',
+    PORT: workerPort,
+    WORKER_DELIVERY_ENABLED: 'true',
+    WORKER_DELIVERY_URL: `http://127.0.0.1:${emulatorPort}/api/operations`,
+  };
+  const emulator = runNode(['apps/emulator/dist/main.js'], {
+    env: emulatorEnv,
+    signal: childSignal,
+  });
+  const api = runNode(['apps/api/dist/main.js'], {
+    env: apiEnv,
+    signal: childSignal,
+  });
+  const worker = runNode(['apps/worker/dist/main.js'], {
+    env: workerEnv,
+    signal: childSignal,
+  });
+  const tests = runNode(['node_modules/@playwright/test/cli.js', 'test'], {
+    env: {
+      ...withoutDatabaseEnvironment(env),
+      SI_E2E_SUITE: 'fullstack',
+      SI_E2E_EMULATOR_PORT: emulatorPort,
+    },
+    signal: childSignal,
+  });
+  try {
+    await Promise.race([
+      tests,
+      api.then(() => {
+        throw new Error('Full-stack API exited before the tests completed');
+      }),
+      emulator.then(() => {
+        throw new Error(
+          'Full-stack Emulator exited before the tests completed',
+        );
+      }),
+      worker.then(() => {
+        throw new Error('Full-stack Worker exited before the tests completed');
+      }),
+    ]);
+  } finally {
+    lifecycle.abort();
+    await Promise.allSettled([worker, api, emulator, tests]);
+  }
+}
+
 await runComposeProject(
   async (signal) => {
     await run(
@@ -143,7 +225,7 @@ await runComposeProject(
     }
 
     await runNode(['scripts/db-task.mjs', 'prepare'], { env, signal });
-    if (suite !== 'e2e') {
+    if (suite === 'integration' || suite === 'all') {
       await runNode(
         [
           '--experimental-vm-modules',
@@ -158,7 +240,10 @@ await runComposeProject(
         { env, signal },
       );
     }
-    if (suite !== 'integration') {
+    if (suite === 'e2e' || suite === 'e2e-fullstack' || suite === 'all') {
+      await runPlaywrightFullStack(signal);
+    }
+    if (suite === 'e2e' || suite === 'all') {
       await runPlaywright(signal);
     }
   },

@@ -33,4 +33,13 @@ export default defineConfig(
       },
     },
   },
+  {
+    files: ['tests/load/**/*.js'],
+    languageOptions: {
+      globals: {
+        __ENV: 'readonly',
+        __VU: 'readonly',
+      },
+    },
+  },
 );

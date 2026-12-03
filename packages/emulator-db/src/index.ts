@@ -1,6 +1,8 @@
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from './generated/client';
+import { resolveDatabasePoolMax } from './pool-config';
 
+export { resolveDatabasePoolMax } from './pool-config';
 export type EmulatorDatabase = ReturnType<typeof createDatabase>;
 
 const temporaryPrismaCodes = new Set([
@@ -76,7 +78,7 @@ export function createDatabase(connectionString: string) {
       connectionString,
       connectionTimeoutMillis: 1500,
       query_timeout: 2000,
-      max: 4,
+      max: resolveDatabasePoolMax(),
     },
     {
       onPoolError: () =>
