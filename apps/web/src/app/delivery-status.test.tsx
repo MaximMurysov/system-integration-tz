@@ -20,6 +20,7 @@ it('shows delivery status without claiming execution', async () => {
       ),
     ),
   );
+  await screen.findByRole('heading', { name: 'Кабинет инициатора' });
   await screen.findByText(/Доставлено/);
   expect(screen.getByText(/Не подтверждено/)).toBeInTheDocument();
 });

@@ -123,6 +123,11 @@ export const batchReconciliationItemSchema = z.discriminatedUnion('status', [
     status: z.literal('error'),
     errorCode: reconciliationErrorCodeSchema,
   }),
+  z.strictObject({
+    taskId: uuidSchema,
+    operationId: uuidSchema,
+    status: z.literal('skipped'),
+  }),
 ]);
 
 export const batchReconciliationResponseSchema = z.strictObject({
@@ -132,6 +137,7 @@ export const batchReconciliationResponseSchema = z.strictObject({
   unchangedCount: z.number(),
   conflictCount: z.number(),
   failedCount: z.number(),
+  skippedCount: z.number(),
   items: z.array(batchReconciliationItemSchema),
 });
 

@@ -19,7 +19,11 @@ import {
   ReconciliationClientError,
 } from './reconciliation-client';
 import type { ReconciliationConfig } from './reconciliation-config';
-import { ReconciliationRepository } from './reconciliation-repository';
+import {
+  ReconciliationRepository,
+  ReconciliationBudgetError,
+  type ReconciliationTaskRef,
+} from './reconciliation-repository';
 
 @Injectable()
 export class ReconciliationService {
@@ -56,18 +60,69 @@ export class ReconciliationService {
     return items;
   }
 
+  private async applyFreshSnapshot(
+    task: ReconciliationTaskRef,
+    actorId: string,
+    reason?: string,
+    deadlineAt = Date.now() + 3500,
+  ) {
+    let taskRef = task;
+    const budget = new AbortController();
+    if (Date.now() >= deadlineAt) {
+      throw new ReconciliationClientError('EXTERNAL_UNAVAILABLE');
+    }
+    const timer = setTimeout(() => budget.abort(), deadlineAt - Date.now());
+    try {
+      for (let read = 0; read < 2; read += 1) {
+        const external = await this.client.fetchOperationState(
+          taskRef.operationId,
+          budget.signal,
+        );
+        if (budget.signal.aborted) {
+          throw new ReconciliationClientError('EXTERNAL_UNAVAILABLE');
+        }
+        const result = await this.runDb(() =>
+          this.repository.applyExternalState({
+            taskRef,
+            actorId,
+            reason,
+            external,
+            deadlineAt,
+          }),
+        );
+        if (result.kind !== 'refresh_snapshot') return result;
+        taskRef = result.task;
+      }
+      throw new ReconciliationClientError('EXTERNAL_UNAVAILABLE');
+    } catch (error) {
+      if (error instanceof ReconciliationBudgetError) {
+        throw new ReconciliationClientError('EXTERNAL_UNAVAILABLE');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async reconcileTask(
     actor: AuthUser,
     taskId: string,
     input: ReconcileTaskInput,
   ): Promise<ReconcileTaskResponse> {
     this.ensureEnabled();
+    const deadlineAt = Date.now() + 3500;
     const taskRef = await this.runDb(() => this.repository.findTaskRef(taskId));
     if (!taskRef) throw new NotFoundException();
 
-    let external;
     try {
-      external = await this.client.fetchOperationState(taskRef.operationId);
+      const result = await this.applyFreshSnapshot(
+        taskRef,
+        actor.id,
+        input.reason,
+        deadlineAt,
+      );
+      if (result.kind === 'not_found') throw new NotFoundException();
+      return { record: result.record, detail: result.detail };
     } catch (error) {
       if (error instanceof ReconciliationClientError) {
         if (error.code === 'EXTERNAL_UNAVAILABLE') {
@@ -79,17 +134,6 @@ export class ReconciliationService {
       }
       throw error;
     }
-
-    const result = await this.runDb(() =>
-      this.repository.applyExternalState({
-        taskId: taskRef.id,
-        actorId: actor.id,
-        reason: input.reason,
-        external,
-      }),
-    );
-    if (result.kind === 'not_found') throw new NotFoundException();
-    return { record: result.record, detail: result.detail };
   }
 
   async runBatch(
@@ -97,6 +141,7 @@ export class ReconciliationService {
     input: BatchReconciliationInput,
   ): Promise<BatchReconciliationResponse> {
     this.ensureEnabled();
+    const deadlineAt = Date.now() + 3500;
     const candidates = await this.runDb(() =>
       this.repository.listUnconfirmedCandidates(input.limit ?? 20),
     );
@@ -107,11 +152,26 @@ export class ReconciliationService {
     let unchangedCount = 0;
     let conflictCount = 0;
     let failedCount = 0;
+    let skippedCount = 0;
 
     for (const candidate of candidates) {
-      let external;
+      if (Date.now() >= deadlineAt) {
+        skippedCount += 1;
+        items.push({
+          taskId: candidate.id,
+          operationId: candidate.operationId,
+          status: 'skipped',
+        });
+        continue;
+      }
+      let applied;
       try {
-        external = await this.client.fetchOperationState(candidate.operationId);
+        applied = await this.applyFreshSnapshot(
+          candidate,
+          actor.id,
+          undefined,
+          deadlineAt,
+        );
       } catch (error) {
         if (error instanceof ReconciliationClientError) {
           failedCount += 1;
@@ -126,13 +186,6 @@ export class ReconciliationService {
         throw error;
       }
 
-      const applied = await this.runDb(() =>
-        this.repository.applyExternalState({
-          taskId: candidate.id,
-          actorId: actor.id,
-          external,
-        }),
-      );
       if (applied.kind === 'not_found') continue;
       const { record } = applied;
       if (record.outcome === 'RESTORED_TERMINAL') restoredCount += 1;
@@ -153,12 +206,13 @@ export class ReconciliationService {
     }
 
     return {
-      checkedCount: items.length,
+      checkedCount: items.length - skippedCount,
       restoredCount,
       syncedCount,
       unchangedCount,
       conflictCount,
       failedCount,
+      skippedCount,
       items,
     };
   }

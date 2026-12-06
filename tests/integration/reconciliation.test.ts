@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { createApi } from '../../apps/api/dist/app';
+import {
+  ReconciliationClient,
+  ReconciliationClientError,
+} from '../../apps/api/dist/reconciliation/reconciliation-client';
 import { createEmulator } from '../../apps/emulator/dist/app';
 import { OutboxRepository } from '../../apps/worker/dist/outbox-repository';
 import {
@@ -354,6 +358,115 @@ describe('Reconciliation end-to-end, concurrency, D04/D06, conflicts & RBAC (F07
     expect(finalRaceTask.deliveryStatus).toBe('DELIVERED');
   });
 
+  it.each(['ACCEPTED', 'NOT_FOUND'] as const)(
+    'refreshes a %s snapshot when Inbox or the delivery ACK advances local state',
+    async (staleState) => {
+      const task = await createTask(`Stale ${staleState} reconciliation`);
+      const claim = await outboxRepo.claim(30_000);
+      if (!claim || claim.operationId !== task.operationId) {
+        throw new Error('Expected to claim the test task');
+      }
+
+      const client = apiApp.get(ReconciliationClient);
+      const fetchState = client.fetchOperationState.bind(client);
+      const refresh = jest
+        .spyOn(client, 'fetchOperationState')
+        .mockImplementationOnce(async (operationId) => {
+          expect(operationId).toBe(task.operationId);
+          await runInEmulator(operationId, task.title, task.description);
+          const terminal = await fetchState(operationId);
+          if (terminal.state !== 'SUCCEEDED') {
+            throw new Error('Expected an executed test operation');
+          }
+          if (staleState === 'NOT_FOUND') {
+            expect(await outboxRepo.acknowledge(claim, 202)).toBe(true);
+            return { state: 'NOT_FOUND', operationId };
+          }
+          const raw = JSON.stringify(terminal.terminalEvent);
+          await apiHttp()
+            .post('/api/inbox/events')
+            .set(signPayload(raw))
+            .send(raw)
+            .expect(200);
+          return {
+            state: 'ACCEPTED',
+            operationId,
+            payloadHash: terminal.payloadHash,
+            acceptedEvent: terminal.acceptedEvent,
+          };
+        });
+
+      try {
+        const response = await apiHttp()
+          .post(`/api/operator/tasks/${task.taskId}/reconcile`)
+          .set(operatorHeaders)
+          .send({})
+          .expect(200);
+        const { detail, record } = reconcileTaskResponseSchema.parse(
+          response.body,
+        );
+        expect(record.outcome).not.toBe('CONFLICT');
+        expect(record.externalState).toBe('SUCCEEDED');
+        expect(detail.incident.executionStatus).toBe('SUCCEEDED');
+        expect(detail.incident.incidentStatus).toBe('NONE');
+        expect(refresh).toHaveBeenCalledTimes(2);
+      } finally {
+        refresh.mockRestore();
+      }
+    },
+  );
+
+  it('expires a reconciliation waiting for a row lock without a late audit write', async () => {
+    const task = await createTask('Budget while waiting for lock');
+    let unlock!: () => void;
+    let locked!: () => void;
+    const lockReady = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
+    const holding = mainDb.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM outbox WHERE task_id = ${task.taskId}::uuid FOR UPDATE`;
+        locked();
+        await released;
+      },
+      { timeout: 10000 },
+    );
+    await lockReady;
+    const client = apiApp.get(ReconciliationClient);
+    const fetchState = client.fetchOperationState.bind(client);
+    const delayed = jest
+      .spyOn(client, 'fetchOperationState')
+      .mockImplementationOnce(async (operationId) => {
+        const state = await fetchState(operationId);
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        return state;
+      });
+    const safety = setTimeout(unlock, 6500);
+    try {
+      const start = Date.now();
+      await apiHttp()
+        .post(`/api/operator/tasks/${task.taskId}/reconcile`)
+        .set(operatorHeaders)
+        .send({})
+        .expect(503);
+      expect(Date.now() - start).toBeLessThan(4500);
+    } finally {
+      clearTimeout(safety);
+      unlock();
+      await holding;
+      delayed.mockRestore();
+    }
+    expect(
+      await mainDb.reconciliationRun.count({ where: { taskId: task.taskId } }),
+    ).toBe(0);
+    expect(
+      await mainDb.incidentAuditLog.count({ where: { taskId: task.taskId } }),
+    ).toBe(0);
+  });
+
   it('detects PAYLOAD_MISMATCH, EXTERNAL_MISSING, and TERMINAL_RESULT_CONFLICT without overwriting state', async () => {
     // 1. PAYLOAD_MISMATCH
     const mismatchTask = await createTask('Original title', 'Original desc');
@@ -481,6 +594,78 @@ describe('Reconciliation end-to-end, concurrency, D04/D06, conflicts & RBAC (F07
     expect(eventConflictRes.detail.incident.incidentReasonCode).toBe(
       'PROTOCOL_CONFLICT',
     );
+  });
+
+  it('returns a partial batch without later writes after the shared deadline', async () => {
+    const tasks = [
+      await createTask('Batch budget first'),
+      await createTask('Batch budget second'),
+      await createTask('Batch budget third'),
+    ] as const;
+    const client = apiApp.get(ReconciliationClient);
+    const delayed = jest
+      .spyOn(client, 'fetchOperationState')
+      .mockImplementation(
+        (operationId, signal) =>
+          new Promise((resolve, reject) => {
+            const timer = setTimeout(
+              () => resolve({ state: 'NOT_FOUND', operationId }),
+              2200,
+            );
+            signal?.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                reject(new ReconciliationClientError('EXTERNAL_UNAVAILABLE'));
+              },
+              { once: true },
+            );
+          }),
+      );
+    try {
+      const start = Date.now();
+      const response = await apiHttp()
+        .post('/api/operator/reconciliation/run')
+        .set(operatorHeaders)
+        .send({ limit: 3 })
+        .expect(200);
+      const batch = batchReconciliationResponseSchema.parse(response.body);
+      expect(Date.now() - start).toBeLessThan(4500);
+      expect(batch).toMatchObject({
+        checkedCount: 2,
+        skippedCount: 1,
+        failedCount: 1,
+      });
+      expect(batch.items.map((item) => item.status)).toEqual([
+        'ok',
+        'error',
+        'skipped',
+      ]);
+      expect(delayed).toHaveBeenCalledTimes(2);
+      expect(
+        await mainDb.reconciliationRun.count({
+          where: { taskId: tasks[0].taskId },
+        }),
+      ).toBe(1);
+      expect(
+        await mainDb.reconciliationRun.count({
+          where: { taskId: { in: tasks.slice(1).map((task) => task.taskId) } },
+        }),
+      ).toBe(0);
+      delayed.mockRestore();
+      await apiHttp()
+        .post(`/api/operator/tasks/${tasks[2].taskId}/reconcile`)
+        .set(operatorHeaders)
+        .send({})
+        .expect(200);
+      expect(
+        await mainDb.reconciliationRun.count({
+          where: { taskId: tasks[2].taskId },
+        }),
+      ).toBe(1);
+    } finally {
+      delayed.mockRestore();
+    }
   });
 
   it('runs batch reconciliation and enforces RBAC, CSRF, Origin, and expected-session', async () => {

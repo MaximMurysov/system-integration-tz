@@ -188,11 +188,35 @@ export function BatchReconcileButton({ session }: { session: AuthSession }) {
       {summary && (
         <Alert
           type={
-            summary.conflictCount > 0 || summary.failedCount > 0
+            summary.conflictCount > 0 ||
+            summary.failedCount > 0 ||
+            summary.skippedCount > 0
               ? 'warning'
               : 'success'
           }
-          title={`Проверено: ${summary.checkedCount} · Восстановлено: ${summary.restoredCount} · Синхронизировано: ${summary.syncedCount} · Без изменений: ${summary.unchangedCount} · Конфликтов: ${summary.conflictCount} · Ошибок: ${summary.failedCount}`}
+          title={`Проверено: ${summary.checkedCount} · Восстановлено: ${summary.restoredCount} · Синхронизировано: ${summary.syncedCount} · Без изменений: ${summary.unchangedCount} · Конфликтов: ${summary.conflictCount} · Ошибок: ${summary.failedCount} · Пропущено: ${summary.skippedCount}`}
+          description={
+            <>
+              {summary.items.map((item) =>
+                item.status === 'error' ? (
+                  <div key={item.taskId}>
+                    {item.taskId}:{' '}
+                    {reconciliationErrorMessage(0, item.errorCode)}
+                  </div>
+                ) : null,
+              )}
+              {summary.skippedCount > 0 && (
+                <div>
+                  Пропущенные задания:{' '}
+                  {summary.items
+                    .filter((item) => item.status === 'skipped')
+                    .map((item) => item.taskId)
+                    .join(', ')}
+                  . Их можно сверить отдельно.
+                </div>
+              )}
+            </>
+          }
         />
       )}
     </div>
