@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw/http';
 import { beforeEach, expect, it } from 'vitest';
@@ -174,11 +174,10 @@ it('runs task reconciliation from IncidentCard and renders restored outcome and 
   ).toBeInTheDocument();
 });
 
-it('shows 503 error and batch reconciliation summary for OPERATOR', async () => {
+it('shows a completed batch summary and preserves the single-task error state', async () => {
   const user = userEvent.setup();
   const detail = makeDetail();
-  const { taskId, operationId } = detail.incident;
-
+  const { taskId } = detail.incident;
   show(operatorSession, () =>
     server.use(
       http.get('http://status.test/api/operator/incidents', () =>
@@ -197,60 +196,69 @@ it('shows 503 error and batch reconciliation summary for OPERATOR', async () => 
         () =>
           HttpResponse.json({ code: 'EXTERNAL_UNAVAILABLE' }, { status: 503 }),
       ),
-      http.post('http://status.test/api/operator/reconciliation/run', () =>
-        HttpResponse.json({
-          checkedCount: 2,
-          restoredCount: 1,
-          syncedCount: 0,
-          unchangedCount: 0,
-          conflictCount: 1,
-          failedCount: 1,
-          skippedCount: 1,
-          items: [
+      http.post(
+        'http://status.test/api/operator/reconciliation/run',
+        async ({ request }) => {
+          const { scanId } = (await request.json()) as { scanId: string };
+          return HttpResponse.json(
             {
-              taskId,
-              operationId,
-              status: 'ok',
-              record: makeRecord(taskId, operationId),
+              id: scanId,
+              state: 'COMPLETED',
+              checkedCount: 4,
+              restoredCount: 1,
+              syncedCount: 0,
+              unchangedCount: 0,
+              conflictCount: 1,
+              failedCount: 2,
+              errors: [
+                {
+                  taskId: '00000000-0000-4000-8000-000000000005',
+                  errorCode: 'EXTERNAL_UNAVAILABLE',
+                },
+                {
+                  taskId: '00000000-0000-4000-8000-000000000006',
+                  errorCode: 'DB_TIMEOUT',
+                  attempts: [
+                    '2026-12-06T15:00:00.000Z',
+                    '2026-12-06T15:00:02.000Z',
+                  ],
+                },
+              ],
             },
-            {
-              taskId: '00000000-0000-4000-8000-000000000005',
-              operationId: '00000000-0000-4000-8000-000000000006',
-              status: 'error',
-              errorCode: 'EXTERNAL_UNAVAILABLE',
-            },
-            {
-              taskId: '00000000-0000-4000-8000-000000000003',
-              operationId: '00000000-0000-4000-8000-000000000004',
-              status: 'skipped',
-            },
-          ],
-        }),
+            { status: 202 },
+          );
+        },
       ),
     ),
   );
 
-  await user.click(
-    await screen.findByRole('button', { name: 'Сверить неподтверждённые' }),
-  );
+  const start = await screen.findByRole('button', {
+    name: 'Сверить неподтверждённые',
+  });
+  await waitFor(() => expect(start).toBeEnabled());
+  await user.click(start);
+  expect(await screen.findByText('Сверка завершена')).toBeInTheDocument();
   expect(
-    await screen.findByText(
-      /Проверено: 2 · Восстановлено: 1 · Синхронизировано: 0 · Без изменений: 0 · Конфликтов: 1 · Ошибок: 1 · Пропущено: 1/,
-    ),
+    screen.getByText(/Проверено: 4 · Восстановлено: 1/),
   ).toBeInTheDocument();
   expect(
     screen.getByText(
       /00000000-0000-4000-8000-000000000005.*Внешняя система временно недоступна/,
     ),
   ).toBeInTheDocument();
+
   expect(
     screen.getByText(
-      /Пропущенные задания: 00000000-0000-4000-8000-000000000003/,
+      /База данных не ответила за отведённое время. Попытки исчерпаны/,
     ),
   ).toBeInTheDocument();
+  await user.click(screen.getByText('Попытки (2)'));
+  expect(
+    screen.getByText(new Date('2026-12-06T15:00:02.000Z').toLocaleString()),
+  ).toBeVisible();
 
   await user.click(
-    await screen.findByRole('button', { name: 'Сверка задания' }),
+    await screen.findByRole('button', { name: detail.incident.title }),
   );
   await user.click(
     await screen.findByRole('button', { name: 'Сверить с внешней системой' }),

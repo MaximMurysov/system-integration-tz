@@ -152,3 +152,58 @@ test('F09 full-stack E2E: E01 NORMAL, E02 REJECT_OPERATION, and E03 DROP_RESPONS
     .poll(() => readExecutionCount(page), { timeout: 10_000 })
     .toBe(baseCount + 2);
 });
+
+test('D02 registry excludes delivered tasks until the real Worker and Inbox confirm execution', async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await login(page, 'operator1');
+  const { csrfToken } = (await (
+    await page.request.get('/api/auth/me')
+  ).json()) as { csrfToken: string };
+  const scenario = await page.request.post('/api/operator/emulator/scenarios', {
+    headers: {
+      Origin: new URL(page.url()).origin,
+      'X-CSRF-Token': csrfToken,
+    },
+    data: { mode: 'DELAYED_EVENT', count: 1, delayMs: 12000 },
+  });
+  expect(scenario.ok()).toBe(true);
+  await logout(page);
+
+  await login(page, 'initiator1');
+  const title = `D02-Delivered-${randomUUID()}`;
+  await createAndOpenTask(page, title);
+  await expect(
+    page.getByText('Доставка: Доставлено', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('Исполнение: Не подтверждено', { exact: true }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Закрыть карточку' }).click();
+  await page.getByRole('combobox', { name: 'Исполнение' }).click();
+  await page
+    .locator('.ant-select-dropdown:visible .ant-select-item-option')
+    .filter({ hasText: /^Выполнено$/ })
+    .click();
+  const response = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/tasks' &&
+      new URL(response.url()).searchParams.get('executionStatus') ===
+        'SUCCEEDED' &&
+      response.ok(),
+  );
+  await page.getByRole('button', { name: 'Применить фильтры' }).click();
+  expect((await (await response).json()).total).toBe(0);
+  await expect(
+    page.getByText('По выбранным фильтрам заданий не найдено.'),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: title })).toBeVisible({
+    timeout: 25000,
+  });
+  await page.getByRole('button', { name: title }).click();
+  await expect(
+    page.getByText('Исполнение: Выполнено', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(/ID исполнения:/)).toBeVisible();
+});

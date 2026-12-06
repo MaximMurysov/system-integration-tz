@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { login } from './task-auth';
+import { login, seedTask } from './task-auth';
 
 function sign(raw: string, secret: string) {
   const timestamp = String(Math.floor(Date.now() / 1000));
@@ -133,4 +133,74 @@ test('displays confirmed SUCCEEDED and REJECTED inbox results and history in Chr
     );
     expect(overflow).toBe(false);
   }
+});
+
+test('D02 confirmed execution filter excludes received tasks until a terminal result', async ({
+  page,
+  request,
+}) => {
+  const secret = process.env.SI_E2E_INBOX_SECRET ?? '';
+  expect(secret.length).toBeGreaterThanOrEqual(32);
+  const apiBase = `http://127.0.0.1:${process.env.SI_E2E_API_PORT ?? '13080'}`;
+  const title = `D02-filter-${randomUUID()}`;
+  await login(page, 'initiator1');
+  const taskId = await seedTask(page, title);
+  const { csrfToken } = (await (
+    await page.request.get('/api/auth/me')
+  ).json()) as { csrfToken: string };
+  const detail = await page.request.get(`/api/tasks/${taskId}`, {
+    headers: {
+      'X-Expected-Session': csrfToken,
+      'X-Expected-Role': 'INITIATOR',
+    },
+  });
+  expect(detail.ok()).toBe(true);
+  const { operationId } = (await detail.json()) as { operationId: string };
+
+  async function sendEvent(event: Record<string, unknown>) {
+    const raw = JSON.stringify({
+      eventId: randomUUID(),
+      operationId,
+      occurredAt: new Date().toISOString(),
+      ...event,
+    });
+    const response = await request.post(`${apiBase}/api/inbox/events`, {
+      headers: sign(raw, secret),
+      data: raw,
+    });
+    expect(response.status()).toBe(200);
+  }
+
+  const result = page.getByRole('button', { name: title });
+
+  async function filteredTotal(total: number) {
+    await page.reload();
+    await page.getByLabel('Поиск по названию').fill(title);
+    await page.getByRole('combobox', { name: 'Исполнение' }).click();
+    await page
+      .locator('.ant-select-dropdown:visible .ant-select-item-option')
+      .filter({ hasText: /^Выполнено$/ })
+      .click();
+    const response = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/tasks' &&
+        new URL(response.url()).searchParams.get('executionStatus') ===
+          'SUCCEEDED' &&
+        response.ok(),
+    );
+    await page.getByRole('button', { name: 'Применить фильтры' }).click();
+    expect((await (await response).json()).total).toBe(total);
+  }
+
+  await filteredTotal(0);
+  await expect(result).toHaveCount(0);
+  await sendEvent({ version: 1, status: 'ACCEPTED' });
+  await filteredTotal(0);
+  await expect(result).toHaveCount(0);
+
+  const executionId = randomUUID();
+  await sendEvent({ version: 2, status: 'SUCCEEDED', result: { executionId } });
+  await filteredTotal(1);
+  await result.click();
+  await expect(page.getByText(`ID исполнения: ${executionId}`)).toBeVisible();
 });

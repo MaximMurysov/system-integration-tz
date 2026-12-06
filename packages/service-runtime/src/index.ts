@@ -10,6 +10,7 @@ import { HttpErrorFilter } from './http-error.filter';
 import type { DatabaseOwner } from './config';
 
 export { readServiceConfig } from './config';
+export { retryDelay } from './retry-delay';
 export { Public, publicRouteKey } from './public-route';
 
 @Module({})

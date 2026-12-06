@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { MainDatabase } from '@system-integration/main-db';
+import type { ReconciliationTx } from './reconciliation-deadline';
 import type {
   ExternalEvent,
   ExternalOperationState,
@@ -12,10 +12,6 @@ import type {
   ExecutionStatus,
   LockedTaskRow,
 } from './reconciliation-decision';
-
-export type ReconciliationTx = Parameters<
-  Parameters<MainDatabase['$transaction']>[0]
->[0];
 
 export async function insertReconciledInboxEvent(
   tx: ReconciliationTx,

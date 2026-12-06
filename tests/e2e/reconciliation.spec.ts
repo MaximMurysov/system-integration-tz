@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { login, logout } from './task-auth';
+import { login, logout, seedTask } from './task-auth';
 
 function signReconcileRead(secret: string, operationId: string) {
   const timestamp = String(Math.floor(Date.now() / 1000));
@@ -105,4 +105,50 @@ test('operator reconciles lost external result against live emulator in Chromium
   ).toBeVisible();
   await expect(page.getByText('Исполнение: Выполнено')).toBeVisible();
   await expect(page.getByText(/Потерян итоговый результат/)).toBeVisible();
+});
+
+test('operator sees completed reconciliation after closing the original tab', async ({
+  page,
+  browser,
+}, testInfo) => {
+  const title = `Batch-E2E-${randomUUID()}`;
+  await login(page, 'initiator1');
+  await seedTask(page, title);
+  await logout(page);
+  await login(page, 'operator1');
+  const create = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/operator/reconciliation/run' &&
+      response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Сверить неподтверждённые' }).click();
+  expect((await create).status()).toBe(202);
+  const origin = new URL(page.url()).origin;
+  await page.close();
+
+  const context = await browser.newContext({ baseURL: origin });
+  try {
+    const reopened = await context.newPage();
+    await login(reopened, 'operator1');
+    await expect(
+      reopened.getByText('Сверка завершена', { exact: true }),
+    ).toBeVisible();
+    await expect(reopened.getByText(/Проверено: [1-9]/)).toBeVisible();
+    for (const width of [1440, 390]) {
+      await reopened.setViewportSize({ width, height: 900 });
+      await expect
+        .poll(() =>
+          reopened.evaluate(() => document.documentElement.scrollWidth),
+        )
+        .toBeLessThanOrEqual(width);
+      await reopened
+        .getByText('Сверка завершена', { exact: true })
+        .scrollIntoViewIfNeeded();
+      await reopened.screenshot({
+        path: testInfo.outputPath(`reconciliation-${width}.png`),
+      });
+    }
+  } finally {
+    await context.close();
+  }
 });

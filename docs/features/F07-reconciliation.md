@@ -63,9 +63,14 @@
    - Ошибки: `400` (UUID/body), `401`/`403` (auth/RBAC/CSRF), `404` (задача не найдена), `502 { code: 'EXTERNAL_BAD_RESPONSE' }` (4xx/невалидный контракт эмулятора), `503 { code: 'EXTERNAL_UNAVAILABLE' | 'RECONCILIATION_DISABLED' }` (таймаут 3 с / сеть / 5xx / временная ошибка БД).
 2. `GET /api/operator/tasks/:taskId/reconciliations` (`@RequireExpectedSession()`):
    - Возвращает последние 50 записей `ReconciliationRecord` по задаче (`createdAt DESC, id DESC`); `404`, если задачи нет.
-3. `POST /api/operator/reconciliation/run` (CSRF + trusted `Origin`, `@HttpCode(200)`):
-   - Пакетная сверка неподтверждённых задач: тело `{ limit?: number }` (`1..50`, по умолчанию `20`).
-   - Выбирает до `limit` задач с `execution_status = 'NOT_CONFIRMED'` (`ORDER BY created_at ASC, id ASC`), последовательно сверяет каждую и возвращает сводку `{ checkedCount, restoredCount, syncedCount, unchangedCount, conflictCount, failedCount, items }`.
+3. `POST /api/operator/reconciliation/run` (роль `OPERATOR`, CSRF и доверенный `Origin`).
+   - Тело `{ "scanId": "59d870cf-776a-4631-81c1-3d5e8eb4887a", "limit": 20 }`. Клиент создаёт UUID один раз на запуск. `limit` задаёт размер страницы от 1 до 50 и по умолчанию равен 20.
+   - Ответ `202 Accepted` содержит сохранённое состояние сверки. Один оператор может иметь одну активную сверку. Повтор с тем же `scanId` и тем же эффективным `limit` возвращает её текущее состояние, в том числе после завершения. Новый идентификатор при активной сверке или повтор с другим размером страницы возвращает `409`.
+4. `GET /api/operator/reconciliation/:scanId` читает состояние сверки владельца. Неизвестный или чужой идентификатор возвращает `404`. `GET /api/operator/reconciliation/latest` возвращает `{ scan }`, где `scan` равен `null`, если у оператора ещё не было сверок. Для обоих запросов нужна ожидаемая сессия.
+   - Состояния `QUEUED`, `RUNNING` и `COMPLETED`. Прогресс включает `id`, `checkedCount`, `restoredCount`, `syncedCount`, `unchangedCount`, `conflictCount`, `failedCount` и до 20 элементов `errors` с `taskId` и `errorCode`. Счётчики и ошибки читаются из одного снимка.
+   - Закрытие вкладки не прерывает сверку. После открытия интерфейс запрашивает `/latest`, а при потере ответа на запуск клиент может повторить `POST` с исходным `scanId`.
+
+Сверка сохраняет верхнюю границу при запуске и продвигается страницами по ключу `(created_at, id)`. Результат задания и курсор записываются атомарно. Сервер выбирает доступные сверки по времени доступности. После сегмента незавершённая сверка возвращается в очередь, а просроченную аренду можно получить снова. Внешние запросы и операции PostgreSQL используют общий бюджет сегмента 3500 мс. При исчерпании бюджета транзакция текущего задания откатывается, если запись ещё не завершена. Продолжение использует последний сохранённый курсор. При таймауте PostgreSQL сервер сохраняет время попытки и откладывает повтор. Лимит составляет пять попыток с задержками около 2, 4, 8 и 16 секунд. После последней попытки ошибка `DB_TIMEOUT` и новый курсор сохраняются атомарно. В итоговом статусе оператор видит время каждой попытки проблемного задания.
 
 ## 6. Трёхфазное выполнение, матрица переходов и конкурентность
 
@@ -105,7 +110,7 @@
    - **D06:** сверка закрытого инцидента (`CLOSED`) восстанавливает `SUCCEEDED`, сохраняя `incidentStatus = CLOSED` и атрибуты закрытия.
    - **D04 и конкурентность:** приход запоздавшего webhook после сверки возвращает `200 duplicate`; 20 параллельных `POST .../reconcile` дают 1 `RESTORED_TERMINAL` и 19 `NO_CHANGE` без ошибок и дублей истории; гонка `reconcile` vs `manualRetry` и `reconcile` vs `SENDING` lease у Worker.
    - **Конфликты:** `PAYLOAD_MISMATCH`, `EXTERNAL_MISSING` (после `DELIVERED`/`SUCCEEDED`), `TERMINAL_RESULT_CONFLICT`, `EVENT_CONFLICT` -> сохраняют подтверждённые данные, пишут `CONFLICT` и открывают `OPEN` (`PROTOCOL_CONFLICT`).
-   - **Пакетная сверка и RBAC:** `POST /api/operator/reconciliation/run` по смешанному набору задач; `401` без сессии, `403` для `INITIATOR`, `403` без CSRF/Origin, `409` при неверных `X-Expected-Session`/`X-Expected-Role`.
+   - **Пакетная сверка и RBAC:** `POST /api/operator/reconciliation/run` по смешанному набору задач; `401` без сессии, `403` для `INITIATOR`, `403` без CSRF/Origin, `GET /api/operator/reconciliation/latest` возвращает `409` при неверных `X-Expected-Session`/`X-Expected-Role`.
 3. **Web unit (`apps/web`, Vitest + MSW):** запуск сверки в `IncidentCard`/`TaskCard` и пакетной сверки для `OPERATOR`, скрытие для `INITIATOR`, отображение исходов (`RESTORED_TERMINAL`, `NO_CHANGE`, `CONFLICT`) и ошибок `502`/`503`.
 4. **Playwright E2E (`tests/e2e/reconciliation.spec.ts`):** реальные `api` + `emulator` + две тестовые PostgreSQL: создание задания -> исполнение в эмуляторе без доставки callback -> сверка оператором в Chromium -> переход в «Выполнено», запись в журнале сверки и проверка сверки для закрытого инцидента.
 

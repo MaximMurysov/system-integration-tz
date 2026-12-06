@@ -5,6 +5,8 @@ import { resolveDatabasePoolMax } from './pool-config';
 export { resolveDatabasePoolMax } from './pool-config';
 export { verifyPassword } from './password';
 export type MainDatabase = ReturnType<typeof createDatabase>;
+export const mainDbConnectionTimeoutMs = 1500;
+export const mainDbQueryTimeoutMs = 2000;
 
 const temporaryPrismaCodes = new Set([
   'P1001',
@@ -60,22 +62,49 @@ export function isTemporaryDatabaseError(error: unknown): boolean {
   return error.constructor === Error && temporaryPgMessages.has(error.message);
 }
 
-function isTemporaryPostgresAdapterError(error: unknown): boolean {
+function postgresAdapterCause(error: unknown) {
   if (!(error instanceof Error) || error.name !== 'DriverAdapterError')
-    return false;
+    return null;
   // Prisma 7.2 leaves unmapped PostgreSQL errors in the adapter cause.
   const cause: unknown = error.cause;
+  if (
+    typeof cause !== 'object' ||
+    cause === null ||
+    !('kind' in cause) ||
+    cause.kind !== 'postgres' ||
+    !('code' in cause) ||
+    typeof cause.code !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    code: cause.code,
+    message: 'message' in cause ? cause.message : null,
+  };
+}
+
+function isTemporaryPostgresAdapterError(error: unknown): boolean {
+  const cause = postgresAdapterCause(error);
   return (
-    typeof cause === 'object' &&
     cause !== null &&
-    'kind' in cause &&
-    cause.kind === 'postgres' &&
-    'code' in cause &&
-    typeof cause.code === 'string' &&
     (temporaryPostgresCodes.has(cause.code) ||
       (cause.code === '57014' &&
-        'message' in cause &&
         cause.message === 'canceling statement due to statement timeout'))
+  );
+}
+
+export function isPostgresStatementTimeout(error: unknown): boolean {
+  const cause = postgresAdapterCause(
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2010'
+      ? error.meta?.driverAdapterError
+      : error,
+  );
+  return (
+    (cause?.code === '57014' &&
+      cause.message === 'canceling statement due to statement timeout') ||
+    (cause?.code === '55P03' &&
+      cause.message === 'canceling statement due to lock timeout')
   );
 }
 
@@ -83,8 +112,8 @@ export function createDatabase(connectionString: string) {
   const adapter = new PrismaPg(
     {
       connectionString,
-      connectionTimeoutMillis: 1500,
-      query_timeout: 2000,
+      connectionTimeoutMillis: mainDbConnectionTimeoutMs,
+      query_timeout: mainDbQueryTimeoutMs,
       max: resolveDatabasePoolMax(),
     },
     {
