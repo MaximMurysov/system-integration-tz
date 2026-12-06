@@ -1,3 +1,4 @@
+import { OutboxRepository } from '../../apps/worker/dist/outbox-repository';
 import { randomUUID } from 'node:crypto';
 import { setupInbox } from './inbox-fixture';
 
@@ -260,4 +261,74 @@ it('accepts result before worker ACK and enforces RBAC filters', async () => {
     .get(`/api/tasks/${task.body.id}/history`)
     .set(operator)
     .expect(200);
+});
+
+it('D02 confirmed execution registry excludes delivery acknowledgement and includes the actual result', async () => {
+  const title = `D02-${randomUUID()}`;
+  const task = await fixtures.createTask(title).expect(201);
+  const operator = await fixtures.loginAs('operator1');
+  const unrelated = await fixtures.loginAs('initiator2');
+  const confirmed = (headers: Record<string, string>) =>
+    fixtures
+      .http()
+      .get('/api/tasks')
+      .set(headers)
+      .query({ search: title, executionStatus: 'SUCCEEDED' })
+      .expect(200);
+
+  expect((await confirmed(operator)).body).toMatchObject({
+    total: 0,
+    items: [],
+  });
+  const outbox = new OutboxRepository(fixtures.db);
+  const claim = await outbox.claim();
+  expect(claim?.operationId).toBe(task.body.operationId);
+  expect(await outbox.acknowledge(claim!, 202)).toBe(true);
+  expect(
+    (await fixtures.db.task.findUniqueOrThrow({ where: { id: task.body.id } }))
+      .deliveryStatus,
+  ).toBe('DELIVERED');
+  expect((await confirmed(operator)).body).toMatchObject({
+    total: 0,
+    items: [],
+  });
+  await fixtures
+    .sendSigned({
+      eventId: randomUUID(),
+      operationId: task.body.operationId,
+      version: 1,
+      status: 'ACCEPTED',
+      occurredAt: new Date().toISOString(),
+    })
+    .expect(200, { status: 'applied' });
+  expect((await confirmed(operator)).body).toMatchObject({
+    total: 0,
+    items: [],
+  });
+  expect((await confirmed(fixtures.headers)).body).toMatchObject({
+    total: 0,
+    items: [],
+  });
+
+  const executionId = randomUUID();
+  await fixtures
+    .sendSigned({
+      eventId: randomUUID(),
+      operationId: task.body.operationId,
+      version: 2,
+      status: 'SUCCEEDED',
+      occurredAt: new Date().toISOString(),
+      result: { executionId },
+    })
+    .expect(200, { status: 'applied' });
+  for (const headers of [fixtures.headers, operator]) {
+    expect((await confirmed(headers)).body).toMatchObject({
+      total: 1,
+      items: [{ id: task.body.id, executionStatus: 'SUCCEEDED' }],
+    });
+  }
+  expect((await confirmed(unrelated)).body).toMatchObject({
+    total: 0,
+    items: [],
+  });
 });

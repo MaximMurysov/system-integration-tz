@@ -2,6 +2,9 @@ import { setupServer } from 'msw/node';
 import { http, HttpResponse } from 'msw/http';
 
 export const server = setupServer(
+  http.get('http://status.test/api/operator/reconciliation/latest', () =>
+    HttpResponse.json({ scan: null }),
+  ),
   http.get('http://status.test/api/tasks', () =>
     HttpResponse.json({ items: [], total: 0, page: 1, pageSize: 20 }),
   ),

@@ -2,6 +2,7 @@ import { queryOptions } from '@tanstack/react-query';
 import type { QueryFunctionContext } from '@tanstack/react-query';
 import {
   batchReconciliationResponseSchema,
+  latestReconciliationScanSchema,
   reconcileTaskResponseSchema,
   reconciliationListSchema,
 } from '@system-integration/contracts';
@@ -9,6 +10,7 @@ import type {
   AuthSession,
   AuthUser,
   BatchReconciliationInput,
+  BatchReconciliationResponse,
   ReconcileTaskInput,
   ReconciliationDiscrepancyCode,
   ReconciliationExternalState,
@@ -176,4 +178,28 @@ export async function runBatchReconciliation(
   return batchReconciliationResponseSchema.parse(
     await parseResponseBody(response),
   );
+}
+
+export function latestReconciliationScanQuery(session: AuthSession) {
+  return queryOptions<BatchReconciliationResponse | null>({
+    queryKey: [
+      ...privateQueryKey,
+      session.user.id,
+      session.user.role,
+      'reconciliation-scan',
+    ],
+    retry: false,
+    refetchInterval: (query) => {
+      const scan = query.state.data;
+      return scan && scan.state !== 'COMPLETED' ? 1000 : false;
+    },
+    queryFn: async (context) =>
+      latestReconciliationScanSchema.parse(
+        await readReconciliationData(
+          session,
+          '/api/operator/reconciliation/latest',
+          context,
+        ),
+      ).scan,
+  });
 }

@@ -1,10 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, Input, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { reconcileTaskInputSchema } from '@system-integration/contracts';
 import type {
   AuthSession,
-  BatchReconciliationResponse,
   ReconciliationRecord,
 } from '@system-integration/contracts';
 import { incidentKey } from '../../entities/incident';
@@ -17,6 +16,7 @@ import {
   reconciliationKey,
   reconciliationOutcomeLabels,
   runBatchReconciliation,
+  latestReconciliationScanQuery,
   taskReconciliationsQuery,
 } from '../../entities/reconciliation';
 import { recheckSession } from '../../entities/session';
@@ -149,71 +149,122 @@ export function ReconcileTaskPanel({
 
 export function BatchReconcileButton({ session }: { session: AuthSession }) {
   const client = useQueryClient();
-  const [summary, setSummary] = useState<BatchReconciliationResponse | null>(
-    null,
-  );
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const query = latestReconciliationScanQuery(session);
+  const latest = useQuery(query);
+  const summary = latest.data;
+  const active = summary && summary.state !== 'COMPLETED';
+  const completedScanId =
+    summary?.state === 'COMPLETED' ? summary.id : undefined;
+  const { user } = session;
+
+  useEffect(() => {
+    if (!completedScanId) return;
+    void Promise.all([
+      client.invalidateQueries({ queryKey: incidentKey(user) }),
+      client.invalidateQueries({ queryKey: taskKey(user) }),
+      client.invalidateQueries({ queryKey: reconciliationKey(user) }),
+    ]);
+  }, [client, completedScanId, user]);
 
   const mutation = useMutation({
-    mutationFn: () => runBatchReconciliation(session, {}),
-    onMutate: () => setErrorMessage(null),
-    onSuccess: async (result) => {
-      setSummary(result);
-      await Promise.all([
-        client.invalidateQueries({ queryKey: incidentKey(session.user) }),
-        client.invalidateQueries({ queryKey: taskKey(session.user) }),
-        client.invalidateQueries({ queryKey: reconciliationKey(session.user) }),
-      ]);
+    mutationFn: (scanId: string) => runBatchReconciliation(session, { scanId }),
+    onSuccess: async (scan) => {
+      await client.cancelQueries({ queryKey: query.queryKey });
+      client.setQueryData(query.queryKey, scan);
     },
     onError: (error) => {
-      if (error instanceof ReconciliationError) {
-        setErrorMessage(reconciliationErrorMessage(error.status, error.code));
-        if (error.status === 401) recheckSession(client, session);
-      } else {
-        setErrorMessage('Не удалось выполнить пакетную сверку.');
+      if (error instanceof ReconciliationError && error.status === 401) {
+        recheckSession(client, session);
       }
+      void latest.refetch();
     },
   });
+  const startFailed = mutation.isError && summary?.id !== mutation.variables;
 
   return (
     <div>
       <Button
-        disabled={mutation.isPending}
+        disabled={
+          latest.isPending || latest.isError || active || mutation.isPending
+        }
         loading={mutation.isPending}
-        onClick={() => mutation.mutate()}
+        onClick={() =>
+          mutation.mutate(
+            startFailed && mutation.variables
+              ? mutation.variables
+              : crypto.randomUUID(),
+          )
+        }
       >
         Сверить неподтверждённые
       </Button>
-      {errorMessage && <Alert type="error" title={errorMessage} />}
+      {startFailed && (
+        <Alert
+          type="error"
+          title={
+            mutation.error instanceof ReconciliationError
+              ? reconciliationErrorMessage(
+                  mutation.error.status,
+                  mutation.error.code,
+                )
+              : 'Не удалось получить подтверждение запуска. Повторите запрос.'
+          }
+        />
+      )}
+      {latest.isError && (
+        <Alert
+          type="warning"
+          title="Не удалось обновить состояние сверки"
+          action={
+            <Button onClick={() => void latest.refetch()}>
+              Обновить состояние
+            </Button>
+          }
+        />
+      )}
       {summary && (
         <Alert
           type={
-            summary.conflictCount > 0 ||
-            summary.failedCount > 0 ||
-            summary.skippedCount > 0
-              ? 'warning'
-              : 'success'
+            active
+              ? 'info'
+              : summary.conflictCount || summary.failedCount
+                ? 'warning'
+                : 'success'
           }
-          title={`Проверено: ${summary.checkedCount} · Восстановлено: ${summary.restoredCount} · Синхронизировано: ${summary.syncedCount} · Без изменений: ${summary.unchangedCount} · Конфликтов: ${summary.conflictCount} · Ошибок: ${summary.failedCount} · Пропущено: ${summary.skippedCount}`}
+          title={
+            summary.state === 'QUEUED'
+              ? 'Сверка в очереди'
+              : active
+                ? 'Сверка выполняется'
+                : 'Сверка завершена'
+          }
           description={
             <>
-              {summary.items.map((item) =>
-                item.status === 'error' ? (
-                  <div key={item.taskId}>
-                    {item.taskId}:{' '}
-                    {reconciliationErrorMessage(0, item.errorCode)}
-                  </div>
-                ) : null,
-              )}
-              {summary.skippedCount > 0 && (
-                <div>
-                  Пропущенные задания:{' '}
-                  {summary.items
-                    .filter((item) => item.status === 'skipped')
-                    .map((item) => item.taskId)
-                    .join(', ')}
-                  . Их можно сверить отдельно.
+              <div>{`Проверено: ${summary.checkedCount} · Восстановлено: ${summary.restoredCount} · Синхронизировано: ${summary.syncedCount} · Без изменений: ${summary.unchangedCount} · Конфликтов: ${summary.conflictCount} · Ошибок: ${summary.failedCount}`}</div>
+              {summary.errors.map((item) => (
+                <div key={item.taskId}>
+                  {item.taskId}:{' '}
+                  {item.errorCode === 'ITEM_FAILED'
+                    ? 'Не удалось обработать запись.'
+                    : item.errorCode === 'DB_TIMEOUT'
+                      ? 'База данных не ответила за отведённое время. Попытки исчерпаны.'
+                      : reconciliationErrorMessage(0, item.errorCode)}
+                  {item.attempts && (
+                    <details>
+                      <summary>Попытки ({item.attempts.length})</summary>
+                      <ol>
+                        {item.attempts.map((attempt) => (
+                          <li key={attempt}>
+                            {new Date(attempt).toLocaleString()}
+                          </li>
+                        ))}
+                      </ol>
+                    </details>
+                  )}
                 </div>
+              ))}
+              {summary.failedCount > summary.errors.length && (
+                <div>Показаны первые {summary.errors.length} ошибок.</div>
               )}
             </>
           }

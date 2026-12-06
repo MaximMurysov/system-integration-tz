@@ -1,3 +1,4 @@
+import { ReconciliationScanService } from '../../apps/api/src/reconciliation/reconciliation-scan-service';
 import {
   BadGatewayException,
   NotFoundException,
@@ -125,9 +126,13 @@ describe('readReconciliationConfig & contracts', () => {
     expect(reconcileTaskInputSchema.parse({ reason: '  check  ' })).toEqual({
       reason: 'check',
     });
-    expect(batchReconciliationInputSchema.parse({})).toEqual({});
+    const scanId = '00000000-0000-4000-8000-000000000022';
+    expect(batchReconciliationInputSchema.parse({ scanId })).toEqual({
+      scanId,
+    });
+    expect(batchReconciliationInputSchema.safeParse({}).success).toBe(false);
     expect(
-      batchReconciliationInputSchema.safeParse({ limit: 51 }).success,
+      batchReconciliationInputSchema.safeParse({ scanId, limit: 51 }).success,
     ).toBe(false);
 
     expect(
@@ -306,7 +311,6 @@ describe('ReconciliationService', () => {
     const repo = {
       findTaskRef: jest.fn(),
       listByTask: jest.fn(),
-      listUnconfirmedCandidates: jest.fn(),
       applyExternalState: jest.fn(),
     };
     const client = { fetchOperationState: jest.fn() };
@@ -319,9 +323,14 @@ describe('ReconciliationService', () => {
     await expect(service.reconcileTask(actor, opId, {})).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
-    await expect(service.runBatch(actor, { limit: 10 })).rejects.toBeInstanceOf(
-      ServiceUnavailableException,
+    const scans = new ReconciliationScanService(
+      { enabled: false },
+      {} as never,
+      service,
     );
+    await expect(
+      scans.start(actor.id, { scanId: opId }, Date.now() + 3500),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
     expect(repo.findTaskRef).not.toHaveBeenCalled();
   });
 
@@ -332,7 +341,6 @@ describe('ReconciliationService', () => {
         operationId: opId,
       }),
       listByTask: jest.fn(),
-      listUnconfirmedCandidates: jest.fn(),
       applyExternalState: jest.fn(),
     };
     const client = {

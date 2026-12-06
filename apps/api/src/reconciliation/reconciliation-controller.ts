@@ -1,3 +1,5 @@
+import { reconciliationHttpDeadline } from './reconciliation-deadline';
+import { ReconciliationScanService } from './reconciliation-scan-service';
 import {
   BadRequestException,
   Controller,
@@ -25,7 +27,10 @@ function parseUuid(value: unknown) {
 @Controller('operator')
 @Roles('OPERATOR')
 export class ReconciliationController {
-  constructor(private readonly reconciliation: ReconciliationService) {}
+  constructor(
+    private readonly reconciliation: ReconciliationService,
+    private readonly scans: ReconciliationScanService,
+  ) {}
 
   @Post('tasks/:taskId/reconcile')
   @HttpCode(200)
@@ -38,6 +43,7 @@ export class ReconciliationController {
       currentSession(request).user,
       parseUuid(taskId),
       input,
+      reconciliationHttpDeadline(request),
     );
   }
 
@@ -48,9 +54,35 @@ export class ReconciliationController {
   }
 
   @Post('reconciliation/run')
-  @HttpCode(200)
+  @HttpCode(202)
   async runBatch(@Req() request: SessionRequest) {
     const input = await readBatchReconciliationBody(request);
-    return this.reconciliation.runBatch(currentSession(request).user, input);
+    return this.scans.start(
+      currentSession(request).user.id,
+      input,
+      reconciliationHttpDeadline(request),
+    );
+  }
+
+  @Get('reconciliation/latest')
+  @RequireExpectedSession()
+  async latestScan(@Req() request: SessionRequest) {
+    return {
+      scan: await this.scans.status(
+        currentSession(request).user.id,
+        undefined,
+        reconciliationHttpDeadline(request),
+      ),
+    };
+  }
+
+  @Get('reconciliation/:scanId')
+  @RequireExpectedSession()
+  scanStatus(@Req() request: SessionRequest, @Param('scanId') scanId: string) {
+    return this.scans.status(
+      currentSession(request).user.id,
+      parseUuid(scanId),
+      reconciliationHttpDeadline(request),
+    );
   }
 }

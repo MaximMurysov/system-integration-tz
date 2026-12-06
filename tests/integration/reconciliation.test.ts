@@ -1,7 +1,13 @@
+import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { resolve } from 'node:path';
+import { ReconciliationScanRepository } from '../../apps/api/dist/reconciliation/reconciliation-scan-repository';
+import { ReconciliationScanService } from '../../apps/api/dist/reconciliation/reconciliation-scan-service';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { createApi } from '../../apps/api/dist/app';
+import { AuthService } from '../../apps/api/dist/auth/auth-service';
 import {
   ReconciliationClient,
   ReconciliationClientError,
@@ -26,6 +32,14 @@ import {
 import { signPayload, testInboxSecret } from './inbox-fixture';
 
 const reconciliationSecret = 'f07-shared-reconciliation-secret-32-chars!!';
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((ready) => {
+    resolve = ready;
+  });
+  return { promise, resolve };
+}
 
 async function waitForEmulatorStatus(
   emulatorDb: ReturnType<typeof createEmulatorDb>,
@@ -57,6 +71,7 @@ describe('Reconciliation end-to-end, concurrency, D04/D06, conflicts & RBAC (F07
   let initiatorHeaders: Record<string, string>;
   let operatorHeaders: Record<string, string>;
 
+  const scanIds = new Set<string>();
   const createdKeys = new Set<string>();
   const createdOperationIds = new Set<string>();
   const createdScenarioIds = new Set<string>();
@@ -117,24 +132,28 @@ describe('Reconciliation end-to-end, concurrency, D04/D06, conflicts & RBAC (F07
     await waitForEmulatorStatus(emulatorDb, operationId, expected);
   }
 
-  beforeAll(async () => {
-    ({ app: emulatorApp } = await createEmulator({
-      ...testServiceEnv('emulator'),
-      EMULATOR_RECONCILIATION_SECRET: reconciliationSecret,
-    }));
-    await emulatorApp.listen(0, '127.0.0.1');
+  async function bootApi() {
     const emulatorPort = (emulatorApp.getHttpServer().address() as AddressInfo)
       .port;
-
-    ({ app: apiApp } = await createApi({
+    const { app } = await createApi({
       ...testAuthEnv(),
       INBOX_ENABLED: 'true',
       INBOX_WEBHOOK_SECRET: testInboxSecret,
       RECONCILIATION_ENABLED: 'true',
       RECONCILIATION_URL: `http://127.0.0.1:${emulatorPort}/api/operations`,
       RECONCILIATION_SECRET: reconciliationSecret,
+    });
+    await app.init();
+    return app;
+  }
+
+  beforeAll(async () => {
+    ({ app: emulatorApp } = await createEmulator({
+      ...testServiceEnv('emulator'),
+      EMULATOR_RECONCILIATION_SECRET: reconciliationSecret,
     }));
-    await apiApp.init();
+    await emulatorApp.listen(0, '127.0.0.1');
+    apiApp = await bootApi();
 
     emulatorHttp = () => request(emulatorApp.getHttpServer());
     apiHttp = () => request(apiApp.getHttpServer());
@@ -143,6 +162,12 @@ describe('Reconciliation end-to-end, concurrency, D04/D06, conflicts & RBAC (F07
   });
 
   afterEach(async () => {
+    if (scanIds.size > 0) {
+      await mainDb.reconciliationScan.deleteMany({
+        where: { id: { in: [...scanIds] } },
+      });
+      scanIds.clear();
+    }
     if (createdKeys.size > 0) {
       const where = { idempotencyKey: { in: [...createdKeys] } };
       await mainDb.$transaction([
@@ -467,6 +492,152 @@ describe('Reconciliation end-to-end, concurrency, D04/D06, conflicts & RBAC (F07
     ).toBe(0);
   });
 
+  async function waitForLock(query: string) {
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      const [row] = await mainDb.$queryRaw<{ waiting: boolean }[]>`
+        SELECT EXISTS (
+          SELECT 1 FROM pg_stat_activity
+          WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+            AND strpos(query, ${query}) > 0
+        ) AS waiting`;
+      if (row?.waiting) return;
+      await delay(15);
+    }
+    throw new Error(`No PostgreSQL lock wait observed for ${query}`);
+  }
+
+  it('bounds two sequential PostgreSQL lock waits through the production Nginx timeout', async () => {
+    const task = await createTask('Budget through Nginx');
+    await apiApp.listen(0, '0.0.0.0');
+    const apiPort = (apiApp.getHttpServer().address() as AddressInfo).port;
+    const container = `si-nginx-lock-test-${randomUUID()}`;
+    const image =
+      'nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236';
+    const docker = (...args: string[]) =>
+      execFileSync('docker', args, {
+        encoding: 'utf8',
+        timeout: 30_000,
+      }).trim();
+    const outboxLocked = gate();
+    const taskLocked = gate();
+    const freeOutbox = gate();
+    const freeTask = gate();
+    const client = apiApp.get(ReconciliationClient);
+    const fetchState = client.fetchOperationState.bind(client);
+    const delayed = jest
+      .spyOn(client, 'fetchOperationState')
+      .mockImplementationOnce(async (operationId, signal) => {
+        await delay(650);
+        return fetchState(operationId, signal);
+      });
+    const auth = apiApp.get(AuthService);
+    const authenticate = auth.authenticate.bind(auth);
+    const slowAuth = jest
+      .spyOn(auth, 'authenticate')
+      .mockImplementation(async (token) => {
+        await delay(700);
+        return authenticate(token);
+      });
+    let locks: Promise<unknown>[] = [];
+    let releaseFirst: Promise<void> | undefined;
+    let reconcile: Promise<request.Response> | undefined;
+    try {
+      docker(
+        'run',
+        '-d',
+        '--name',
+        container,
+        '-p',
+        '127.0.0.1::8080',
+        '--add-host',
+        'si-test-host:host-gateway',
+        '--mount',
+        `type=bind,source=${resolve('apps/web/nginx.conf')},target=/tmp/si-nginx.conf,readonly`,
+        '--entrypoint',
+        '/bin/sh',
+        image,
+        '-ec',
+        'host=$(getent ahostsv4 host.docker.internal | head -n 1 | cut -d " " -f 1); if [ -z "$host" ]; then host=$(getent hosts si-test-host | cut -d " " -f 1); fi; touch /etc/nginx/si-trusted-ingress.conf; sed "s@http://api:3000@http://$host:$1@" /tmp/si-nginx.conf > /etc/nginx/conf.d/default.conf; exec nginx -g "daemon off;"',
+        '--',
+        String(apiPort),
+      );
+      const address = docker('port', container, '8080/tcp');
+      const proxy = request(`http://${address}`);
+      let ready = false;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        try {
+          const health = await proxy.get('/api/health/live').timeout(500);
+          if (health.status === 200) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // The container may still be starting.
+        }
+        await delay(50);
+      }
+      if (!ready) throw new Error(docker('logs', '--tail', '8', container));
+      locks = [
+        mainDb.$transaction(
+          async (tx) => {
+            await tx.$queryRaw`SELECT id FROM outbox WHERE task_id = ${task.taskId}::uuid FOR UPDATE OF outbox`;
+            outboxLocked.resolve();
+            await freeOutbox.promise;
+          },
+          { timeout: 10_000 },
+        ),
+        mainDb.$transaction(
+          async (tx) => {
+            await tx.$queryRaw`SELECT id FROM tasks WHERE id = ${task.taskId}::uuid FOR UPDATE OF tasks`;
+            taskLocked.resolve();
+            await freeTask.promise;
+          },
+          { timeout: 10_000 },
+        ),
+      ];
+      await Promise.race([
+        Promise.all([outboxLocked.promise, taskLocked.promise]),
+        Promise.race(locks),
+      ]);
+      const started = Date.now();
+      reconcile = proxy
+        .post(`/api/operator/tasks/${task.taskId}/reconcile`)
+        .set(operatorHeaders)
+        .send({})
+        .then((response) => response);
+      await waitForLock('SELECT id, status FROM outbox');
+      releaseFirst = delay(1750).then(() => freeOutbox.resolve());
+      await waitForLock('FROM tasks WHERE id');
+      const response = await reconcile;
+      expect(response.status).toBe(503);
+      expect(Date.now() - started).toBeLessThan(4000);
+      expect(
+        await mainDb.reconciliationRun.count({
+          where: { taskId: task.taskId },
+        }),
+      ).toBe(0);
+      freeTask.resolve();
+      await Promise.all(locks);
+      await proxy
+        .post(`/api/operator/tasks/${task.taskId}/reconcile`)
+        .set(operatorHeaders)
+        .send({})
+        .expect(200);
+      expect(
+        await mainDb.reconciliationRun.count({
+          where: { taskId: task.taskId },
+        }),
+      ).toBe(1);
+    } finally {
+      freeOutbox.resolve();
+      freeTask.resolve();
+      await Promise.allSettled([...locks, releaseFirst, reconcile]);
+      delayed.mockRestore();
+      slowAuth.mockRestore();
+      docker('rm', '-f', container);
+    }
+  });
+
   it('detects PAYLOAD_MISMATCH, EXTERNAL_MISSING, and TERMINAL_RESULT_CONFLICT without overwriting state', async () => {
     // 1. PAYLOAD_MISMATCH
     const mismatchTask = await createTask('Original title', 'Original desc');
@@ -596,75 +767,594 @@ describe('Reconciliation end-to-end, concurrency, D04/D06, conflicts & RBAC (F07
     );
   });
 
-  it('returns a partial batch without later writes after the shared deadline', async () => {
-    const tasks = [
-      await createTask('Batch budget first'),
-      await createTask('Batch budget second'),
-      await createTask('Batch budget third'),
-    ] as const;
+  async function startScan(scanId: string, limit?: number) {
+    scanIds.add(scanId);
+    return apiHttp()
+      .post('/api/operator/reconciliation/run')
+      .set(operatorHeaders)
+      .send({ scanId, limit })
+      .expect(202);
+  }
+
+  async function waitForScan(scanId: string) {
+    for (let attempt = 0; attempt < 160; attempt += 1) {
+      const response = await apiHttp()
+        .get(`/api/operator/reconciliation/${scanId}`)
+        .set(operatorHeaders)
+        .expect(200);
+      const scan = batchReconciliationResponseSchema.parse(response.body);
+      if (scan.state === 'COMPLETED') return scan;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`Reconciliation scan ${scanId} did not complete`);
+  }
+
+  it('persists an idempotent scan and advances past 20 pending tasks with equal creation times', async () => {
+    const tasks = [];
+    for (let index = 0; index < 21; index += 1) {
+      tasks.push(await createTask(`Durable scan ${index}`));
+    }
+    await mainDb.task.updateMany({
+      where: { id: { in: tasks.map((task) => task.taskId) } },
+      data: { createdAt: new Date('2020-01-01T00:00:00Z') },
+    });
+    tasks.sort((left, right) => left.taskId.localeCompare(right.taskId));
+    const last = tasks[20]!;
+    await runInEmulator(last.operationId, last.title, last.description);
+
+    const scanId = randomUUID();
+    const starts = await Promise.all([startScan(scanId), startScan(scanId)]);
+    for (const response of starts) expect(response.body.id).toBe(scanId);
+    const scan = await waitForScan(scanId);
+    expect(scan).toMatchObject({
+      id: scanId,
+      state: 'COMPLETED',
+      restoredCount: 1,
+    });
+    expect(scan.checkedCount).toBeGreaterThanOrEqual(21);
+    expect(
+      await mainDb.task.count({
+        where: {
+          id: { in: tasks.slice(0, 20).map((task) => task.taskId) },
+          executionStatus: 'NOT_CONFIRMED',
+        },
+      }),
+    ).toBe(20);
+    expect(
+      await mainDb.taskHistory.count({
+        where: { taskId: last.taskId, eventType: 'EXECUTION_SUCCEEDED' },
+      }),
+    ).toBe(1);
+  });
+
+  it('saves prior outcomes and continues in a fresh segment after one candidate exceeds the deadline', async () => {
+    const first = await createTask('Batch budget first');
+    const blocked = await createTask('Batch budget blocked');
+    const last = await createTask('Batch budget after blocked');
+    for (const [index, task] of [first, blocked, last].entries()) {
+      await mainDb.task.update({
+        where: { id: task.taskId },
+        data: { createdAt: new Date(Date.UTC(2020, 0, index + 1)) },
+      });
+    }
+    let priorResults = 0;
+    let blockedCalls = 0;
     const client = apiApp.get(ReconciliationClient);
     const delayed = jest
       .spyOn(client, 'fetchOperationState')
-      .mockImplementation(
-        (operationId, signal) =>
-          new Promise((resolve, reject) => {
-            const timer = setTimeout(
-              () => resolve({ state: 'NOT_FOUND', operationId }),
-              2200,
-            );
-            signal?.addEventListener(
-              'abort',
-              () => {
-                clearTimeout(timer);
-                reject(new ReconciliationClientError('EXTERNAL_UNAVAILABLE'));
-              },
-              { once: true },
-            );
-          }),
-      );
-    try {
-      const start = Date.now();
-      const response = await apiHttp()
-        .post('/api/operator/reconciliation/run')
-        .set(operatorHeaders)
-        .send({ limit: 3 })
-        .expect(200);
-      const batch = batchReconciliationResponseSchema.parse(response.body);
-      expect(Date.now() - start).toBeLessThan(4500);
-      expect(batch).toMatchObject({
-        checkedCount: 2,
-        skippedCount: 1,
-        failedCount: 1,
+      .mockImplementation(async (operationId, signal) => {
+        if (operationId !== blocked.operationId)
+          return { state: 'NOT_FOUND', operationId };
+        blockedCalls += 1;
+        priorResults = await mainDb.reconciliationRun.count({
+          where: { taskId: first.taskId },
+        });
+        return await new Promise((_, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () => reject(new ReconciliationClientError('EXTERNAL_UNAVAILABLE')),
+            { once: true },
+          );
+        });
       });
-      expect(batch.items.map((item) => item.status)).toEqual([
-        'ok',
-        'error',
-        'skipped',
-      ]);
-      expect(delayed).toHaveBeenCalledTimes(2);
+    try {
+      const scanId = randomUUID();
+      const started = Date.now();
+      await startScan(scanId, 3);
+      expect(Date.now() - started).toBeLessThan(1500);
+      const batch = await waitForScan(scanId);
+      expect(batch).toMatchObject({
+        checkedCount: 3,
+        unchangedCount: 2,
+        failedCount: 1,
+        errors: [{ taskId: blocked.taskId, errorCode: 'EXTERNAL_UNAVAILABLE' }],
+      });
+      expect(priorResults).toBe(1);
+      expect(blockedCalls).toBe(1);
       expect(
         await mainDb.reconciliationRun.count({
-          where: { taskId: tasks[0].taskId },
+          where: { taskId: last.taskId },
         }),
       ).toBe(1);
       expect(
         await mainDb.reconciliationRun.count({
-          where: { taskId: { in: tasks.slice(1).map((task) => task.taskId) } },
+          where: { taskId: blocked.taskId },
         }),
       ).toBe(0);
+    } finally {
       delayed.mockRestore();
-      await apiHttp()
-        .post(`/api/operator/tasks/${tasks[2].taskId}/reconcile`)
-        .set(operatorHeaders)
-        .send({})
-        .expect(200);
+    }
+  });
+
+  it('retries a rolled-back database item from the last saved cursor after its deadline', async () => {
+    const first = await createTask('Before blocked database item');
+    const blocked = await createTask('Blocked database item');
+    for (const [index, task] of [first, blocked].entries()) {
+      await mainDb.task.update({
+        where: { id: task.taskId },
+        data: { createdAt: new Date(Date.UTC(2020, 0, index + 1)) },
+      });
+    }
+    const locked = gate();
+    const unlock = gate();
+    const holding = mainDb.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM outbox WHERE task_id = ${blocked.taskId}::uuid FOR UPDATE OF outbox`;
+        locked.resolve();
+        await unlock.promise;
+      },
+      { timeout: 10_000 },
+    );
+
+    try {
+      await Promise.race([locked.promise, holding]);
+      const scanId = randomUUID();
+      await startScan(scanId, 3);
+      await waitForLock('SELECT id, status FROM outbox');
+      const readScan = () =>
+        mainDb.reconciliationScan.findUniqueOrThrow({ where: { id: scanId } });
+      const starting = await readScan();
+      let resumed = false;
+      for (let attempt = 0; attempt < 160; attempt += 1) {
+        const scan = await readScan();
+        if (scan.leaseToken && scan.leaseToken !== starting.leaseToken) {
+          expect(scan).toMatchObject({
+            checkedCount: 1,
+            failedCount: 0,
+            cursorId: first.taskId,
+          });
+          resumed = true;
+          break;
+        }
+        await delay(30);
+      }
+      expect(resumed).toBe(true);
       expect(
         await mainDb.reconciliationRun.count({
-          where: { taskId: tasks[2].taskId },
+          where: { taskId: blocked.taskId },
+        }),
+      ).toBe(0);
+      unlock.resolve();
+      await holding;
+      expect(await waitForScan(scanId)).toMatchObject({
+        checkedCount: 2,
+        unchangedCount: 2,
+        failedCount: 0,
+      });
+      const results = await mainDb.reconciliationScanItem.findMany({
+        where: { scanId },
+      });
+      expect(results.map((item) => item.taskId).sort()).toEqual(
+        [first.taskId, blocked.taskId].sort(),
+      );
+      expect(results.every((item) => item.recordId !== null)).toBe(true);
+    } finally {
+      unlock.resolve();
+      await holding;
+    }
+  });
+
+  it('exhausts persisted database retries in a 31-task scan across API restart', async () => {
+    const blocked = await createTask('Permanently blocked first candidate');
+    const following = [];
+    for (let index = 0; index < 30; index += 1) {
+      following.push(await createTask(`Task after retry exhaustion ${index}`));
+    }
+    await mainDb.task.update({
+      where: { id: blocked.taskId },
+      data: { createdAt: new Date('2020-01-01T00:00:00Z') },
+    });
+    const locked = gate();
+    const unlock = gate();
+    const holding = mainDb.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM outbox WHERE task_id = ${blocked.taskId}::uuid FOR UPDATE OF outbox`;
+        locked.resolve();
+        await unlock.promise;
+      },
+      { timeout: 40_000 },
+    );
+    const scanId = randomUUID();
+    const followingReached = gate();
+    const continueFollowing = gate();
+    const repo = new ReconciliationScanRepository(mainDb);
+    const deadline = () => Date.now() + 2000;
+    async function readScan() {
+      return mainDb.reconciliationScan.findUniqueOrThrow({
+        where: { id: scanId },
+      });
+    }
+    async function waitForReschedule(previous: Date) {
+      for (let attempt = 0; attempt < 140; attempt += 1) {
+        const scan = await readScan();
+        if (
+          !scan.leaseToken &&
+          scan.availableAt.getTime() > previous.getTime() &&
+          scan.availableAt.getTime() > Date.now() + 500
+        )
+          return scan;
+        await delay(25);
+      }
+      throw new Error(
+        'Expected the timed-out candidate to be durably deferred',
+      );
+    }
+    async function attempts() {
+      return mainDb.reconciliationScanAttempt.findMany({
+        where: { scanId, taskId: blocked.taskId },
+        orderBy: { attempt: 'asc' },
+      });
+    }
+    let observeFollowing:
+      | jest.SpiedFunction<ReconciliationClient['fetchOperationState']>
+      | undefined;
+    try {
+      await Promise.race([locked.promise, holding]);
+      await startScan(scanId);
+      await waitForLock('SELECT id, status FROM outbox');
+      const active = await readScan();
+      if (!active.leaseToken) throw new Error('Missing active lease');
+      const staleClaim = { ...active, leaseToken: active.leaseToken };
+      const [candidate] = await repo.candidates(staleClaim, deadline());
+      if (!candidate) throw new Error('Missing blocked candidate');
+
+      let scheduled = await waitForReschedule(active.availableAt);
+      expect(await attempts()).toHaveLength(1);
+      expect(scheduled).toMatchObject({
+        checkedCount: 0,
+        failedCount: 0,
+        cursorId: null,
+      });
+      expect(await repo.claim(deadline())).toBeNull();
+      const scheduledAcrossRestart = new Date(Date.now() + 60_000);
+      await mainDb.reconciliationScan.update({
+        where: { id: scanId },
+        data: { availableAt: scheduledAcrossRestart },
+      });
+      await apiApp.close();
+      apiApp = await bootApi();
+      expect(await readScan()).toMatchObject({
+        availableAt: scheduledAcrossRestart,
+      });
+      expect(await repo.claim(deadline())).toBeNull();
+      await expect(
+        repo.recordBudgetFailure(staleClaim, candidate, deadline()),
+      ).rejects.toThrow();
+      const client = apiApp.get(ReconciliationClient);
+      const realFetch = client.fetchOperationState.bind(client);
+      observeFollowing = jest
+        .spyOn(client, 'fetchOperationState')
+        .mockImplementation(async (operationId, signal) => {
+          if (operationId !== blocked.operationId) {
+            followingReached.resolve();
+            await continueFollowing.promise;
+          }
+          return realFetch(operationId, signal);
+        });
+      expect(await attempts()).toHaveLength(1);
+      for (let number = 2; number <= 5; number += 1) {
+        const readyAt = new Date();
+        await mainDb.reconciliationScan.update({
+          where: { id: scanId },
+          data: { availableAt: readyAt },
+        });
+        if (number < 5) {
+          scheduled = await waitForReschedule(readyAt);
+          expect(await attempts()).toHaveLength(number);
+          expect(scheduled).toMatchObject({
+            checkedCount: 0,
+            failedCount: 0,
+            cursorId: null,
+          });
+        }
+      }
+      await Promise.race([
+        followingReached.promise,
+        delay(7000, undefined, { ref: false }).then(() => {
+          throw new Error('The task after the exhausted retries did not run');
+        }),
+      ]);
+      expect(await readScan()).toMatchObject({
+        checkedCount: 1,
+        failedCount: 1,
+        cursorId: blocked.taskId,
+      });
+      const status = await repo.status(await actorId(), scanId);
+      expect(status?.errors[0]).toMatchObject({
+        taskId: blocked.taskId,
+        errorCode: 'DB_TIMEOUT',
+      });
+      expect(status?.errors[0]?.attempts).toHaveLength(5);
+      continueFollowing.resolve();
+      const result = await waitForScan(scanId);
+      expect(result).toMatchObject({
+        checkedCount: 31,
+        unchangedCount: 30,
+        failedCount: 1,
+        errors: [{ taskId: blocked.taskId, errorCode: 'DB_TIMEOUT' }],
+      });
+      const history = await attempts();
+      expect(history.map((entry) => entry.attempt)).toEqual([1, 2, 3, 4, 5]);
+      expect(history.every((entry) => entry.attemptedAt instanceof Date)).toBe(
+        true,
+      );
+      const rows = await mainDb.reconciliationScanItem.findMany({
+        where: { scanId },
+      });
+      expect(rows).toHaveLength(31);
+      expect(rows.filter((item) => item.errorCode)).toMatchObject([
+        { taskId: blocked.taskId, recordId: null, errorCode: 'DB_TIMEOUT' },
+      ]);
+      expect(
+        rows
+          .filter((item) => item.recordId)
+          .map((item) => item.taskId)
+          .sort(),
+      ).toEqual(following.map((task) => task.taskId).sort());
+      await expect(
+        repo.recordFailure(staleClaim, candidate, 'ITEM_FAILED', deadline()),
+      ).rejects.toThrow();
+      expect(await readScan()).toMatchObject({
+        checkedCount: 31,
+        failedCount: 1,
+      });
+    } finally {
+      continueFollowing.resolve();
+      observeFollowing?.mockRestore();
+      unlock.resolve();
+      await holding;
+    }
+  });
+
+  it('recovers an expired lease after API restart and leaves later tasks for the next scan', async () => {
+    const original = await createTask('Before restart');
+    await mainDb.task.update({
+      where: { id: original.taskId },
+      data: { createdAt: new Date('2020-01-01T00:00:00Z') },
+    });
+    const runner = apiApp.get(ReconciliationScanService);
+    await runner.onModuleDestroy();
+    const scanId = randomUUID();
+    await startScan(scanId);
+    await mainDb.reconciliationScan.update({
+      where: { id: scanId },
+      data: {
+        startedAt: new Date(),
+        leaseToken: randomUUID(),
+        leaseUntil: new Date(Date.now() - 1000),
+      },
+    });
+    const later = await createTask('After scan creation');
+    await apiApp.close();
+
+    apiApp = await bootApi();
+    const replica = await bootApi();
+    try {
+      const completed = await waitForScan(scanId);
+      expect(completed.checkedCount).toBe(1);
+      expect(
+        await mainDb.reconciliationScanItem.findMany({
+          where: { scanId },
+          select: { taskId: true },
+        }),
+      ).toEqual([{ taskId: original.taskId }]);
+
+      const nextId = randomUUID();
+      await startScan(nextId);
+      await waitForScan(nextId);
+      expect(
+        await mainDb.reconciliationScanItem.count({
+          where: { scanId: nextId, taskId: later.taskId },
         }),
       ).toBe(1);
     } finally {
-      delayed.mockRestore();
+      await replica.close();
+    }
+  });
+
+  async function actorId() {
+    return (
+      await mainDb.user.findUniqueOrThrow({ where: { login: 'operator1' } })
+    ).id;
+  }
+
+  it('redistributes released segments and recovers expired leases ahead of new arrivals', async () => {
+    const tasks = await Promise.all([
+      createTask('Fair scheduling first task'),
+      createTask('Fair scheduling second task'),
+      createTask('Fair scheduling third task'),
+    ]);
+    for (const [index, task] of tasks.entries()) {
+      await mainDb.task.update({
+        where: { id: task.taskId },
+        data: { createdAt: new Date(Date.UTC(2020, 0, index + 1)) },
+      });
+    }
+    const task = tasks[0]!;
+    await apiApp.get(ReconciliationScanService).onModuleDestroy();
+    const repo = new ReconciliationScanRepository(mainDb);
+    const owner = await actorId();
+    const runIds: string[] = [];
+    const secondaryOwners: string[] = [];
+    const deadline = () => Date.now() + 2000;
+    async function queue(actor?: string) {
+      const id = randomUUID();
+      if (!actor) {
+        const user = await mainDb.user.create({
+          data: {
+            login: `fair-${id}`,
+            role: 'OPERATOR',
+            passwordHash: 'unused',
+          },
+        });
+        actor = user.id;
+        secondaryOwners.push(actor);
+      }
+      runIds.push(id);
+      await repo.start(actor, { scanId: id, limit: 1 });
+      return id;
+    }
+    try {
+      const long = await queue(owner);
+      const simultaneous = await Promise.all([
+        repo.claim(deadline()),
+        repo.claim(deadline()),
+      ]);
+      expect(simultaneous.filter(Boolean)).toHaveLength(1);
+      const acquired = simultaneous.find((claim) => claim !== null);
+      expect(acquired?.id).toBe(long);
+      if (!acquired) throw new Error('Missing first claim');
+      const second = await queue();
+      const secondClaim = await repo.claim(deadline());
+      expect(secondClaim?.id).toBe(second);
+      if (!secondClaim) throw new Error('Missing second claim');
+      expect(await repo.claim(deadline())).toBeNull();
+
+      const [firstTask] = await repo.candidates(acquired, deadline());
+      expect(firstTask?.id).toBe(task.taskId);
+      if (!firstTask) throw new Error('Missing first task');
+      await repo.recordFailure(acquired, firstTask, 'ITEM_FAILED', deadline());
+
+      const waiting = await queue();
+      await repo.release(acquired, false, deadline());
+      const waitingClaim = await repo.claim(deadline());
+      expect(waitingClaim?.id).toBe(waiting);
+      if (!waitingClaim) throw new Error('Missing waiting claim');
+      await repo.release(waitingClaim, true, deadline());
+
+      await mainDb.$executeRaw`
+        UPDATE reconciliation_scans
+        SET lease_until = clock_timestamp() - interval '1 second'
+        WHERE id = ${second}::uuid`;
+      const newcomer = await queue();
+      const recovered = await repo.claim(deadline());
+      expect(recovered?.id).toBe(second);
+      if (!recovered) throw new Error('Missing recovered claim');
+      expect(recovered.leaseToken).not.toBe(secondClaim.leaseToken);
+      await expect(
+        repo.recordFailure(secondClaim, firstTask, 'ITEM_FAILED', deadline()),
+      ).rejects.toThrow();
+      await repo.recordFailure(recovered, firstTask, 'ITEM_FAILED', deadline());
+      await repo.release(recovered, true, deadline());
+
+      const resumed = await repo.claim(deadline());
+      expect(resumed?.id).toBe(long);
+      if (!resumed) throw new Error('Missing resumed claim');
+      expect(resumed.cursorId).toBe(task.taskId);
+      let current = resumed;
+      let nextWaiting = newcomer;
+      for (const task of tasks.slice(1)) {
+        const [candidate] = await repo.candidates(current, deadline());
+        expect(candidate?.id).toBe(task.taskId);
+        if (!candidate) throw new Error('Missing resumed task');
+        await repo.recordFailure(current, candidate, 'ITEM_FAILED', deadline());
+        await repo.release(current, false, deadline());
+
+        const newArrival = await queue();
+        const other = await repo.claim(deadline());
+        expect(other?.id).toBe(nextWaiting);
+        if (!other) throw new Error('Missing waiting operator');
+        await repo.release(other, true, deadline());
+
+        const continuing = await repo.claim(deadline());
+        expect(continuing?.id).toBe(long);
+        if (!continuing) throw new Error('Missing long operation');
+        current = continuing;
+        nextWaiting = newArrival;
+      }
+      expect(await repo.candidates(current, deadline())).toEqual([]);
+      await repo.release(current, true, deadline());
+      expect((await repo.claim(deadline()))?.id).toBe(nextWaiting);
+      const saved = await mainDb.reconciliationScanItem.findMany({
+        where: { scanId: { in: [long, second] } },
+      });
+      expect(
+        saved
+          .filter((item) => item.scanId === long)
+          .map((item) => item.taskId)
+          .sort(),
+      ).toEqual(tasks.map((task) => task.taskId).sort());
+      expect(
+        saved
+          .filter((item) => item.scanId === second)
+          .map((item) => item.taskId),
+      ).toEqual([task.taskId]);
+    } finally {
+      await mainDb.reconciliationScan.deleteMany({
+        where: { id: { in: runIds } },
+      });
+      await mainDb.user.deleteMany({ where: { id: { in: secondaryOwners } } });
+      await apiApp.close();
+      apiApp = await bootApi();
+    }
+  });
+
+  it('reads the error count and error entries from the same snapshot during a commit', async () => {
+    const task = await createTask('Concurrent status snapshot');
+    await apiApp.get(ReconciliationScanService).onModuleDestroy();
+    const repo = new ReconciliationScanRepository(mainDb);
+    const owner = await actorId();
+    const scanId = randomUUID();
+    scanIds.add(scanId);
+    await repo.start(owner, { scanId });
+    const writing = gate();
+    const commit = gate();
+    const writer = mainDb.$transaction(async (tx) => {
+      await tx.$executeRaw`LOCK TABLE reconciliation_scan_items IN ACCESS EXCLUSIVE MODE`;
+      await tx.reconciliationScan.update({
+        where: { id: scanId },
+        data: { checkedCount: 1, failedCount: 1 },
+      });
+      await tx.reconciliationScanItem.create({
+        data: { scanId, taskId: task.taskId, errorCode: 'ITEM_FAILED' },
+      });
+      writing.resolve();
+      await commit.promise;
+    });
+    let reading: ReturnType<typeof repo.status> | undefined;
+    try {
+      await Promise.race([writing.promise, writer]);
+      reading = repo.status(owner, scanId);
+      void reading.catch(() => undefined);
+      await waitForLock('/* reconciliation scan status */');
+      commit.resolve();
+      await writer;
+      const snapshot = await reading;
+      expect(snapshot).not.toBeNull();
+      expect(snapshot?.checkedCount).toBe(snapshot?.failedCount);
+      expect(snapshot?.errors.length).toBe(snapshot?.failedCount);
+      const fresh = await repo.status(owner, scanId);
+      expect(fresh).toMatchObject({
+        failedCount: 1,
+        errors: [{ taskId: task.taskId, errorCode: 'ITEM_FAILED' }],
+      });
+    } finally {
+      commit.resolve();
+      await Promise.allSettled([writer, reading]);
+      await mainDb.reconciliationScan.delete({ where: { id: scanId } });
+      scanIds.delete(scanId);
+      await apiApp.close();
+      apiApp = await bootApi();
     }
   });
 
@@ -703,33 +1393,32 @@ describe('Reconciliation end-to-end, concurrency, D04/D06, conflicts & RBAC (F07
       .set({ Cookie: operatorHeaders.Cookie })
       .expect(409);
 
-    const batch = batchReconciliationResponseSchema.parse(
-      (
-        await apiHttp()
-          .post('/api/operator/reconciliation/run')
-          .set(operatorHeaders)
-          .send({ limit: 50 })
-          .expect(200)
-      ).body,
-    );
+    const scanId = randomUUID();
+    await startScan(scanId, 50);
+    const batch = await waitForScan(scanId);
     expect(batch.restoredCount).toBeGreaterThanOrEqual(1);
     expect(batch.unchangedCount).toBeGreaterThanOrEqual(1);
+    await apiHttp()
+      .get(`/api/operator/reconciliation/${scanId}`)
+      .set(initiatorHeaders)
+      .expect(403);
+    await apiHttp()
+      .get('/api/operator/reconciliation/latest')
+      .set({ Cookie: operatorHeaders.Cookie })
+      .expect(409);
+    await apiHttp()
+      .get('/api/operator/reconciliation/latest')
+      .set(operatorHeaders)
+      .expect(200, { scan: batch });
     expect(
-      batch.items.some(
-        (item) =>
-          item.taskId === restoredCandidate.taskId &&
-          item.status === 'ok' &&
-          item.record.outcome === 'RESTORED_TERMINAL',
-      ),
-    ).toBe(true);
-    expect(
-      batch.items.some(
-        (item) =>
-          item.taskId === unchangedCandidate.taskId &&
-          item.status === 'ok' &&
-          item.record.outcome === 'NO_CHANGE',
-      ),
-    ).toBe(true);
+      await mainDb.reconciliationScanItem.count({
+        where: {
+          scanId,
+          taskId: { in: [restoredCandidate.taskId, unchangedCandidate.taskId] },
+          recordId: { not: null },
+        },
+      }),
+    ).toBe(2);
 
     const history = reconciliationListSchema.parse(
       (
