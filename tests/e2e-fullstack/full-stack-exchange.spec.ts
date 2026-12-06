@@ -29,6 +29,9 @@ async function applyEmulatorScenario(
   await expect(async () => {
     const select = panel.locator('.ant-select');
     if (!(await select.textContent())?.includes(scenario)) {
+      await select.evaluate((element) =>
+        element.scrollIntoView({ block: 'center', inline: 'nearest' }),
+      );
       await select.click();
       await page
         .locator('.ant-select-dropdown:visible .ant-select-item-option')

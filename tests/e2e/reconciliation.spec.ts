@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { login } from './task-auth';
+import { login, logout } from './task-auth';
 
 function signReconcileRead(secret: string, operationId: string) {
   const timestamp = String(Math.floor(Date.now() / 1000));
@@ -81,7 +81,7 @@ test('operator reconciles lost external result against live emulator in Chromium
     )
     .toBe('SUCCEEDED');
 
-  await page.getByRole('button', { name: 'Выйти' }).click();
+  await logout(page);
   await login(page, 'operator1');
 
   await page.getByLabel('Поиск по названию').fill(title);

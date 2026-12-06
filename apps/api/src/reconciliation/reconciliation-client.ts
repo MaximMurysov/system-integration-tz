@@ -80,6 +80,7 @@ export class ReconciliationClient {
 
   async fetchOperationState(
     operationId: string,
+    budgetSignal?: AbortSignal,
   ): Promise<ExternalOperationState> {
     if (!this.config.enabled) {
       throw new ReconciliationClientError('EXTERNAL_UNAVAILABLE');
@@ -97,7 +98,12 @@ export class ReconciliationClient {
       response = await this.fetchImpl(`${this.config.url}/${normalizedId}`, {
         method: 'GET',
         redirect: 'manual',
-        signal: AbortSignal.timeout(requestTimeoutMs),
+        signal: budgetSignal
+          ? AbortSignal.any([
+              budgetSignal,
+              AbortSignal.timeout(requestTimeoutMs),
+            ])
+          : AbortSignal.timeout(requestTimeoutMs),
         headers: {
           Accept: 'application/json',
           'X-Reconciliation-Timestamp': timestamp,

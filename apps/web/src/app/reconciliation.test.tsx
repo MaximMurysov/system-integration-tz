@@ -204,13 +204,25 @@ it('shows 503 error and batch reconciliation summary for OPERATOR', async () => 
           syncedCount: 0,
           unchangedCount: 0,
           conflictCount: 1,
-          failedCount: 0,
+          failedCount: 1,
+          skippedCount: 1,
           items: [
             {
               taskId,
               operationId,
               status: 'ok',
               record: makeRecord(taskId, operationId),
+            },
+            {
+              taskId: '00000000-0000-4000-8000-000000000005',
+              operationId: '00000000-0000-4000-8000-000000000006',
+              status: 'error',
+              errorCode: 'EXTERNAL_UNAVAILABLE',
+            },
+            {
+              taskId: '00000000-0000-4000-8000-000000000003',
+              operationId: '00000000-0000-4000-8000-000000000004',
+              status: 'skipped',
             },
           ],
         }),
@@ -223,7 +235,17 @@ it('shows 503 error and batch reconciliation summary for OPERATOR', async () => 
   );
   expect(
     await screen.findByText(
-      /Проверено: 2 · Восстановлено: 1 · Синхронизировано: 0 · Без изменений: 0 · Конфликтов: 1 · Ошибок: 0/,
+      /Проверено: 2 · Восстановлено: 1 · Синхронизировано: 0 · Без изменений: 0 · Конфликтов: 1 · Ошибок: 1 · Пропущено: 1/,
+    ),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      /00000000-0000-4000-8000-000000000005.*Внешняя система временно недоступна/,
+    ),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      /Пропущенные задания: 00000000-0000-4000-8000-000000000003/,
     ),
   ).toBeInTheDocument();
 
@@ -235,7 +257,7 @@ it('shows 503 error and batch reconciliation summary for OPERATOR', async () => 
   );
   expect(
     await screen.findByText(
-      /Внешняя система временно недоступна\. Повторите сверку позже\./,
+      'Внешняя система временно недоступна. Повторите сверку позже.',
     ),
   ).toBeInTheDocument();
 });

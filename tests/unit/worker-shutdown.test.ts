@@ -10,17 +10,15 @@ it('stops claims and closes an incomplete HTTP connection during Nest shutdown',
     started = resolve;
   });
   const repository = {
-    claim: jest
-      .fn()
-      .mockResolvedValue({
-        outboxId: 'o',
-        attemptId: 'a',
-        leaseToken: 'l',
-        attemptNumber: 1,
-        operationId: 'p',
-        title: 'T',
-        description: 'D',
-      }),
+    claim: jest.fn().mockResolvedValue({
+      outboxId: 'o',
+      attemptId: 'a',
+      leaseToken: 'l',
+      attemptNumber: 1,
+      operationId: 'p',
+      title: 'T',
+      description: 'D',
+    }),
     recoverExpired: jest.fn().mockResolvedValue(false),
     acknowledge: jest.fn().mockResolvedValue(true),
     fail: jest.fn().mockResolvedValue(true),

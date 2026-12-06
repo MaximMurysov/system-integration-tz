@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { login } from './task-auth';
+import { login, logout } from './task-auth';
 
 async function assertNoHorizontalOverflow(page: Page) {
   for (const width of [1440, 768, 390]) {
@@ -66,7 +66,7 @@ test('F08 UI: operator emulator control panel, filters, timeline, polling toggle
   await pollingSwitch.click();
   await expect(pollingSwitch).not.toBeChecked();
 
-  await page.getByRole('button', { name: 'Выйти' }).click();
+  await logout(page);
   await login(page, 'operator1');
 
   const panel = page.getByRole('region', {
@@ -78,7 +78,11 @@ test('F08 UI: operator emulator control panel, filters, timeline, polling toggle
   await expect(panel.getByText('События (emulator-db)')).toBeVisible();
 
   // Select REJECT_OPERATION scenario via Ant Design Select
-  await panel.locator('.ant-select').click();
+  const scenarioSelect = panel.locator('.ant-select');
+  await scenarioSelect.evaluate((element) =>
+    element.scrollIntoView({ block: 'center', inline: 'nearest' }),
+  );
+  await scenarioSelect.click();
   await page
     .locator('.ant-select-dropdown:visible .ant-select-item-option')
     .filter({ hasText: 'REJECT_OPERATION' })
